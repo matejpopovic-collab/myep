@@ -25,6 +25,7 @@ import * as WINDOW from '@/lib/wofwindow';
 import { TONE_BG } from '@/lib/status';
 import { CLIENTS, EVENT_SCHEDULE, JOB_TYPES, MANAGERS, NOW, client as clientById, jobType } from '@/data/db';
 import type { EventScheduleEntry } from '@/data/types';
+import * as ROLES from '@/lib/roles';
 import * as W from '@/lib/wof';
 import * as SCHEDULE_STORE from '@/lib/schedules';
 import * as SD from '@/lib/standarddocs';
@@ -92,7 +93,7 @@ export default function SchedulesPage() {
     const w = W.create({
       scheduleId: s.id, title: s.name, clientId: s.clientId, jobTypeId: s.type,
       start: s.start, end: s.end, ownerId: s.ownerId, venue: s.venue,
-    });
+    }, ROLES.actingActor());
     SD.attachAllTo(w).then((a) => {
       const m = SD.describe(a);
       if (m) toast(m, { tone: a.expired.length ? 'atRisk' : 'healthy' });

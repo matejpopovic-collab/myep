@@ -656,7 +656,7 @@ function CancelFooter({ w, onAsk }: { w: W.Wof; onAsk: () => void }) {
 
 
 /**
- * The lifecycle in the client's language. The operator's eight stages are an
+ * The lifecycle in the client's language. The operator's nine steps are an
  * internal workflow; a client needs four milestones and a sentence each.
  */
 function ProgressCard({ w }: { w: W.Wof }) {

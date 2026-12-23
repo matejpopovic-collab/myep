@@ -44,9 +44,9 @@ export const KIND_LABEL: Record<ChargeKind, string> = { staff: 'Staff', kit: 'Ki
 /** WOF lifecycle, grouped by who owns the stage: sales (blue), office (navy),
     warehouse (yellow), staffing on site (red), money in (green). */
 export const STAGE_HUE: Record<string, Hue> = {
-  wof: 'blue', quote: 'blue', signoff: 'blue',
+  event: 'blue', wof: 'blue', quote: 'blue', signoff: 'blue',
   order: 'navy', documents: 'navy',
   picking: 'yellow',
-  job: 'red',
+  job: 'red', debrief: 'red',
   invoice: 'green', complete: 'green',
 };

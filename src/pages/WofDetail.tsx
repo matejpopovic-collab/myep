@@ -1034,18 +1034,33 @@ function VisibilityCard({
 
 /** Per-stage "is this done, and if not what is missing" list. */
 /** One line per lifecycle stage, shown under each tile of the stage rail. */
-function stageDetail(w: W.Wof): (sid: string) => string {
+function stageDetail(w: W.Wof): (sid: W.StepId) => string {
   const dep = W.deposit(w);
   const ds = W.docState(w);
 
-  const detail = (sid: string): string => {
+  const ev = w.eventId ? eventById(w.eventId) : null;
+  const lines = W.quoteLines(w).length;
+  const quoted = (): string =>
+    w.quotedAt
+      ? `Quote of ${money(W.quoteValue(w), { pence: false })} across ${countLabel(lines, 'line')}, sent ${fmtDate(w.quotedAt)}.`
+      : lines
+        ? `${countLabel(lines, 'line')} priced, not yet sent.`
+        : 'Not priced yet.';
+
+  const detail = (sid: W.StepId): string => {
     switch (sid) {
+      case 'event':
+        return W.eventDetail(w);
+      case 'debrief':
+        return ev?.debrief
+          ? `Saved ${fmtDate(ev.debrief.savedAt)}${ev.debrief.savedBy ? ` by ${ev.debrief.savedBy}` : ''}.`
+          : ev
+            ? 'Not yet debriefed.'
+            : W.atLeast(w, 'invoice')
+              ? 'None recorded.'
+              : 'Written once the job is over.';
       case 'wof':
-        return `Raised ${fmtDate(w.raisedAt)} by ${managerById(w.raisedBy)?.name || '—'}.`;
-      case 'quote':
-        return w.quotedAt
-          ? `Quote of ${money(W.quoteValue(w), { pence: false })} across ${W.quoteLines(w).length} lines, sent ${fmtDate(w.quotedAt)}.`
-          : `${W.quoteLines(w).length} lines priced. Not yet sent.`;
+        return `Raised ${fmtDate(w.raisedAt)} by ${ROLES.member(w.raisedBy)?.name || managerById(w.raisedBy)?.name || '—'}. ${quoted()}`;
       case 'signoff':
         return w.signoff
           ? `Signed by ${w.signoff.signedBy} on ${fmtDate(w.signoff.signedAt)} via ${w.signoff.method} (${w.signoff.ref}).`
@@ -1095,7 +1110,7 @@ function stageDetail(w: W.Wof): (sid: string) => string {
     }
   };
 
-  return (sid) => detail(sid) || W.STAGES.find((s) => s.id === sid)?.blurb || '';
+  return (sid) => detail(sid) || W.STEPS.find((s) => s.id === sid)?.blurb || '';
 }
 
 /* ========================================================================== */
@@ -3562,7 +3577,7 @@ function PickingTab({ w }: { w: W.Wof }) {
           ) : (
             <p className="text-[13px] text-ink-2 leading-relaxed">
               {staff.length} staff lines are priced on the quote and will become shifts automatically at the
-              Order stage.
+              PO + deposit invoice stage.
             </p>
           )}
         </div>
@@ -3984,7 +3999,7 @@ function InvoiceTab({ w }: { w: W.Wof }) {
           title="Not yet invoiced"
           body={
             <>
-              Invoicing follows job completion. When this WOF reaches the Invoice stage an invoice is raised
+              Invoicing follows job completion. When this WOF reaches the Balance invoice stage an invoice is raised
               for <strong>{money(balance, { pence: false })}</strong> — the contract value of{' '}
               {money(contract, { pence: false })} net of the{' '}
               {dep.due > 0

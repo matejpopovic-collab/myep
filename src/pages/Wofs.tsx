@@ -26,8 +26,9 @@ import { fmtDate, money, timing } from '@/lib/format';
 import { MANAGERS, client as clientById, event as eventById, manager as managerById } from '@/data/db';
 import * as ROLES from '@/lib/roles';
 import * as W from '@/lib/wof';
-import { useWofs } from '@/lib/useStore';
+import { useEventsVersion, useSchedulesVersion, useWofs } from '@/lib/useStore';
 import { NewWofDialog } from './wof/NewWofDialog';
+import { RaiseWofDialog } from './wof/RaiseWofDialog';
 import { DeleteWofDialog } from './wof/dialogs';
 import { STAGE_HUE, hue } from '@/lib/hues';
 
@@ -35,6 +36,9 @@ type View = 'board' | 'table';
 
 export default function WofsPage() {
   const all = useWofs();
+  // The first column is events, not WOFs, so it answers to those stores too.
+  useSchedulesVersion();
+  useEventsVersion();
 
   const [view, setView] = useState<View>(() => {
     try {
@@ -50,6 +54,7 @@ export default function WofsPage() {
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [includeClosed, setIncludeClosed] = useState(false);
   const [raising, setRaising] = useState(false);
+  const [raisingFor, setRaisingFor] = useState<W.CalendarRow | null>(null);
   const { sort, toggle } = useSort({ key: 'start', dir: 1 });
 
   const q = query.trim().toLowerCase();
@@ -75,6 +80,19 @@ export default function WofsPage() {
       const c = clientById(w.clientId);
       if (!`${w.ref} ${w.title} ${c ? c.name : ''} ${w.venue}`.toLowerCase().includes(q)) return false;
     }
+    return true;
+  });
+
+  // Step 1: on the calendar with no WOF. Same filters, as far as they can apply
+  // to something with no quote: no tier, and the only thing wrong with one is
+  // that its WOF is late.
+  const unraised = W.calendarRows().filter((r) => {
+    if (r.wof) return false;
+    if (owner !== 'all' && r.ownerId !== owner) return false;
+    if (client !== 'all' && r.clientId !== client) return false;
+    if (tier !== 'all' && tier !== 'none') return false;
+    if (attentionOnly && !r.wofOverdue) return false;
+    if (q && !`${r.name} ${clientById(r.clientId)?.name ?? ''} ${r.venue}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
@@ -180,7 +198,7 @@ export default function WofsPage() {
         </label>
         <select className="field w-auto" id="client" value={client} onChange={(e) => setClient(e.target.value)}>
           <option value="all">All clients</option>
-          {[...new Set(all.map((w) => w.clientId))].map((id) => {
+          {[...new Set([...all, ...W.calendarRows()].map((w) => w.clientId))].map((id) => {
             const c = clientById(id);
             return c ? (
               <option key={id} value={id}>
@@ -235,7 +253,7 @@ export default function WofsPage() {
         />
       </div>
 
-      {!rows.length ? (
+      {!rows.length && !(view === 'board' && unraised.length) ? (
         <div className="card">
           <EmptyState
             iconName="fileText"
@@ -249,7 +267,7 @@ export default function WofsPage() {
           />
         </div>
       ) : view === 'board' ? (
-        <Board rows={rows} />
+        <Board rows={rows} unraised={unraised} onRaise={setRaisingFor} />
       ) : (
         <TableView rows={rows} sort={sort} onSort={toggle} />
       )}
@@ -257,6 +275,7 @@ export default function WofsPage() {
       {rows.length ? <TierLegend /> : null}
 
       {raising ? <NewWofDialog onClose={() => setRaising(false)} /> : null}
+      {raisingFor ? <RaiseWofDialog r={raisingFor} onClose={() => setRaisingFor(null)} /> : null}
 
     </>
   );
@@ -300,14 +319,22 @@ function TierLegend() {
 
 /* ------------------------------------------------------------------ board -- */
 
-function Board({ rows }: { rows: W.Wof[] }) {
-  const cols: { id: string; n: number; label: string; blurb?: string; wofs: W.Wof[] }[] = W.STAGES.map((s) => ({
+function Board({
+  rows,
+  unraised,
+  onRaise,
+}: {
+  rows: W.Wof[];
+  unraised: W.CalendarRow[];
+  onRaise: (r: W.CalendarRow) => void;
+}) {
+  const cols: { id: string; n: number; label: string; blurb?: string; wofs: W.Wof[] }[] = W.STEPS.map((s) => ({
     ...s,
-    wofs: rows.filter((w) => w.stage === s.id),
+    wofs: rows.filter((w) => W.stepOf(w)?.id === s.id),
   }));
   const closed = rows.filter((w) => W.isTerminal(w.stage));
   if (closed.length)
-    cols.push({ id: 'complete', n: 9, label: 'Closed', wofs: closed, blurb: 'Delivered, invoiced and settled.' });
+    cols.push({ id: 'complete', n: 10, label: 'Closed', wofs: closed, blurb: 'Delivered, invoiced and settled.' });
 
   return (
     <div className="flex gap-3 overflow-x-auto pb-4" role="list" aria-label="WOF pipeline by stage">
@@ -329,12 +356,16 @@ function Board({ rows }: { rows: W.Wof[] }) {
               className="text-[11.5px] font-semibold tabular-nums rounded-full px-2 py-px"
               style={{ background: hue(STAGE_HUE[c.id] ?? 'navy').bg, color: hue(STAGE_HUE[c.id] ?? 'navy').fg }}
             >
-              {c.wofs.length}
+              {c.id === 'event' ? unraised.length : c.wofs.length}
             </span>
           </div>
           <p className="text-[11px] text-ink-3 leading-snug px-1 mb-2 min-h-[28px]">{c.blurb || ''}</p>
           <div className="space-y-2">
-            {c.wofs.length ? (
+            {c.id === 'event' && unraised.length ? (
+              unraised.map((r) => (
+                <EventCard key={r.scheduleId || r.event?.id || r.name} r={r} onRaise={() => onRaise(r)} />
+              ))
+            ) : c.wofs.length ? (
               c.wofs.map((w) => <BoardCard key={w.id} w={w} />)
             ) : (
               <div className="rounded-xl border border-dashed border-surface-line px-3 py-5 text-center text-[12px] text-ink-3">
@@ -344,6 +375,47 @@ function Board({ rows }: { rows: W.Wof[] }) {
           </div>
         </section>
       ))}
+    </div>
+  );
+}
+
+/** An event waiting for its WOF. Not a link to one, because there is none. */
+function EventCard({ r, onRaise }: { r: W.CalendarRow; onRaise: () => void }) {
+  const t = timing(r.start, r.end);
+  const cov = r.coverage;
+  return (
+    <div className="card p-3" style={r.wofOverdue ? { borderColor: TONE_LINE.critical } : undefined}>
+      <div className="text-[13px] font-semibold text-ink leading-snug mb-1">
+        {r.event && ROLES.can('staffing.view') ? (
+          <Link to={`/events/${r.event.id}`} className="text-ink no-underline hover:text-accent hover:underline">
+            {r.name}
+          </Link>
+        ) : (
+          r.name
+        )}
+      </div>
+      <div className="text-[11.5px] text-ink-3 mb-2 truncate">
+        {clientById(r.clientId)?.name ?? ''} · {fmtDate(r.start)}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 mb-2">
+        <TimingPill t={t} status={t.phase} />
+        {r.wofDueBy ? (
+          <Pill
+            label={r.wofOverdue ? `WOF overdue since ${fmtDate(r.wofDueBy)}` : `WOF due ${fmtDate(r.wofDueBy)}`}
+            tone={r.wofOverdue ? 'critical' : 'neutral'}
+            hint={false}
+            variant={r.wofOverdue ? undefined : 'quiet'}
+          />
+        ) : null}
+      </div>
+      {cov && cov.required ? (
+        <div className="text-[11px] text-ink-3 mb-2 tabular-nums">
+          Staffing {cov.filled}/{cov.required}
+        </div>
+      ) : null}
+      <button type="button" className="btn btn-secondary btn-sm" {...ROLES.gate('wof.edit')} onClick={onRaise}>
+        <Icon name="plus" decorative className="icon-sm" /> Raise WOF
+      </button>
     </div>
   );
 }
@@ -374,6 +446,8 @@ function BoardCard({ w }: { w: W.Wof }) {
       <div className="text-[11.5px] text-ink-3 mb-2 truncate">{c ? c.name : ''}</div>
 
       <div className="flex flex-wrap items-center gap-1.5 mb-2">
+        {/* The WOF column holds both halves of it, so the card says which. */}
+        {w.stage === 'quote' ? <Pill label="Quoted" tone="info" hint={false} /> : null}
         <TimingPill t={t} status={t.phase} />
         <TierPill wof={w} dash={false} />
         {ds.total ? <DocChip wof={w} /> : null}

@@ -919,30 +919,70 @@ type WofSeed = Omit<
    ========================================================================== */
 
 export const STAGES: Stage[] = [
-  { id: 'wof',       n: 1, label: 'WOF',              short: 'WOF',        icon: 'fileText',
+  { id: 'wof',       n: 2, label: 'WOF',              short: 'WOF',        icon: 'fileText',
     blurb: 'Potential job captured against a client and an event.',
     requirement: 'Replaces the Google Sheet process.' },
-  { id: 'quote',     n: 2, label: 'Quote',            short: 'Quote',      icon: 'trendUp',
+  { id: 'quote',     n: 2, label: 'Quoted',           short: 'Quoted',     icon: 'trendUp',
     blurb: 'Priced from the table of charges and sent to the client.',
     requirement: 'Pricing must live in the system, not a spreadsheet.' },
-  { id: 'signoff',   n: 3, label: 'Client sign-off',  short: 'Sign-off',   icon: 'edit',
-    blurb: 'Client approves the quote.',
+  { id: 'signoff',   n: 3, label: 'Client approval',  short: 'Approval',   icon: 'edit',
+    blurb: 'Client signs the WOF.',
     requirement: 'Digital signature required.' },
-  { id: 'order',     n: 4, label: 'Order + deposit',  short: 'Order',      icon: 'checkCircle',
-    blurb: 'Job confirmed, deposit recorded. Seeds the event calendar and shifts.',
+  { id: 'order',     n: 4, label: 'PO + deposit invoice', short: 'Order',  icon: 'checkCircle',
+    blurb: 'Job confirmed and the deposit invoiced. Confirms the event and sets up its shifts.',
     requirement: 'Deposit tracking per job.' },
-  { id: 'documents', n: 5, label: 'Job documents',    short: 'Documents',  icon: 'layers',
+  { id: 'documents', n: 5, label: 'Event documents',  short: 'Documents',  icon: 'layers',
     blurb: 'Required documents attached and tracked per job.',
     requirement: 'Configurable checklist by job type; status tracking.' },
   { id: 'picking',   n: 6, label: 'Picking & packing',short: 'Picking',    icon: 'inbox',
     blurb: 'Kit and services allocated; staff allocated via the staffing tool.',
     requirement: 'Draws from table of charges and stock list; pushes to EP HOP.' },
-  { id: 'job',       n: 7, label: 'Job + timesheets', short: 'Job',        icon: 'clock',
-    blurb: 'Delivered on site; staff complete admin sheets with hours.',
+  { id: 'job',       n: 7, label: 'Timesheets',       short: 'Timesheets', icon: 'clock',
+    blurb: 'Delivered on site; hours checked and approved.',
     requirement: 'Timesheet data feeds payroll.' },
-  { id: 'invoice',   n: 8, label: 'Invoice',          short: 'Invoice',    icon: 'download',
+  { id: 'invoice',   n: 9, label: 'Balance invoice',  short: 'Balance',    icon: 'download',
     blurb: 'Client billed for the completed job, net of deposit.',
     requirement: 'To be scoped with the incoming Finance Director.' },
+];
+
+/**
+ * The nine steps people are shown, as on the live system.
+ *
+ * NOT the same list as STAGES. A stage is where a WOF is, and moving between
+ * them is an act with gates and a history. Two of the steps are not that:
+ *
+ *   event    can come first. Somebody schedules a date, or builds the rota, and
+ *            the WOF is raised against it later. Otherwise raising the WOF
+ *            creates it, so no WOF is ever without one.
+ *   debrief  is written on the event once the job is over.
+ *
+ * `quote` is a stage of its own but shares the WOF step: pricing the work order
+ * is part of raising it.
+ */
+export type StepId = 'event' | 'wof' | 'signoff' | 'order' | 'documents' | 'picking' | 'job' | 'debrief' | 'invoice';
+
+export interface Step {
+  id: StepId;
+  n: number;
+  label: string;
+  blurb: string;
+  /** The stages this step covers. Empty for the two read off the event. */
+  stages: StageId[];
+}
+
+const stepFor = (id: StageId, over: Partial<Step> = {}): Step => {
+  const s = STAGES.find((x) => x.id === id)!;
+  return { id: id as StepId, n: s.n, label: s.label, blurb: s.blurb, stages: [id], ...over };
+};
+
+export const STEPS: Step[] = [
+  { id: 'event', n: 1, label: 'Event created', stages: [],
+    blurb: 'A date on the calendar with no WOF raised for it yet.' },
+  stepFor('wof', { stages: ['wof', 'quote'], blurb: 'Work order raised, priced from the table of charges and sent to the client.' }),
+  stepFor('signoff'), stepFor('order'), stepFor('documents'), stepFor('picking'), stepFor('job'),
+  { id: 'debrief', n: 8, label: 'Debrief', stages: [],
+    blurb: 'Job over and its hours approved. Record how it went before billing the balance.' },
+  stepFor('invoice'),
 ];
 
 export const TERMINAL: Record<TerminalId, { label: string; tone: Tone }> = {
@@ -954,6 +994,74 @@ export const TERMINAL: Record<TerminalId, { label: string; tone: Tone }> = {
 export const stage = (id: string): Stage | undefined => STAGES.find((s) => s.id === id);
 export const stageIndex = (id: string): number => STAGES.findIndex((s) => s.id === id);
 export const isTerminal = (id: string): id is TerminalId => !!TERMINAL[id as TerminalId];
+
+/**
+ * Which step a WOF is at.
+ *
+ * Its stage, except that a finished job whose hours are all approved is waiting
+ * on the debrief rather than on timesheets. Null once it has left the lifecycle.
+ */
+export function stepOf(w: Wof, now: Date = NOW): Step | null {
+  const step = STEPS.find((s) => s.stages.includes(w.stage as StageId)) ?? null;
+  if (step?.id !== 'job') return step;
+  const ev = w.eventId ? eventById(w.eventId) : null;
+  if (!ev || new Date(ev.end) > now) return step;
+  const waiting = ev.shifts.some((sh) =>
+    sh.splits.some((sp) => sp.assignments.some((a) => a.checkIn === 'pending')),
+  );
+  return !waiting && timesheets(w).length ? STEPS.find((s) => s.id === 'debrief')! : step;
+}
+
+/**
+ * Has this step's own work been done, wherever the job happens to be?
+ *
+ * Separate from "the job has moved past it": a signed quote is signed while the
+ * job still sits at Client approval waiting on kit, and a checklist can be fully
+ * approved before the job reaches Event documents.
+ *
+ * `kitLoaded` is passed in because the warehouse lives in `hop.ts`, which
+ * imports this module.
+ */
+export function stepDone(w: Wof, id: StepId, kitLoaded = false): boolean {
+  switch (id) {
+    case 'event':
+      // Raising a WOF puts it on the calendar. See `eventDetail`.
+      return true;
+    case 'wof':
+      // Raised, priced and sent, with nothing changed since the client got it.
+      return !!w.quotedAt && !quoteDrift(w);
+    case 'signoff':
+      return !!w.signoff;
+    case 'order':
+      return !!w.orderedAt && depositCleared(w);
+    case 'documents':
+      return docState(w).complete;
+    case 'picking':
+      return kitLoaded;
+    case 'job':
+      return (stepOf(w)?.n ?? 0) > 7;
+    case 'debrief':
+      return !!(w.eventId && eventById(w.eventId)?.debrief);
+    case 'invoice':
+      return !!w.invoice?.paidAt;
+  }
+}
+
+/**
+ * What step 1 says on this job.
+ *
+ * Always done. Either the event was there first, or raising the WOF put it on
+ * the calendar: `calendarRows()` lists every WOF from the moment it is raised,
+ * so there is no second record to create or to fall out of step. It is
+ * provisional until the order is confirmed, which is also when its shifts are
+ * set up in Staffing.
+ */
+export function eventDetail(w: Wof): string {
+  const ev = w.eventId ? eventById(w.eventId) : null;
+  const shifts = ev ? ` ${countLabel(ev.shifts.length, 'shift')} in Staffing.` : '';
+  const state = { cancelled: 'cancelled', complete: 'complete', confirmed: 'confirmed' }[calendarStatus(w).id] ?? 'provisional';
+  return `On the events calendar, ${state}.${shifts}`;
+}
 
 /** Has this WOF reached at least `target`? Terminal states have passed all. */
 export function atLeast(w: Wof | WofSeed, target: StageId): boolean {
@@ -8044,7 +8152,7 @@ export function xeroRaiseBlock(
       return 'The deposit was recorded as received before it was raised in Xero.';
     return null;
   }
-  if (!w.invoice || !doc) return 'The final invoice is written when the job reaches the Invoice stage.';
+  if (!w.invoice || !doc) return 'The final invoice is written when the job reaches the Balance invoice stage.';
   if (w.invoice.paidAt) return `Invoice ${w.invoice.number} is already paid.`;
   return null;
 }
@@ -8489,7 +8597,7 @@ export function clientTasks(w: Wof): ClientTask[] {
 
 /**
  * What the client sees as the state of the job, in their language rather than
- * the operator's eight-stage lifecycle. A client does not care that a job is at
+ * the operator's nine-step lifecycle. A client does not care that a job is at
  * "picking"; they care that it is confirmed and being prepared.
  */
 export interface ClientStatus {
@@ -8706,7 +8814,7 @@ function healSavedDuplicates(saved: SavedState): boolean {
   return healed;
 }
 
-export function create(cfg: CreateConfig): Wof {
+export function create(cfg: CreateConfig, actor: Actor = OPERATOR): Wof {
   const n = nextJobNumber();
   const sch = cfg.scheduleId ? scheduleById(cfg.scheduleId) : null;
   const ref = refForNumber(n);
@@ -8726,7 +8834,7 @@ export function create(cfg: CreateConfig): Wof {
     office: cfg.office || 'Head Office',
     departmentId: cfg.departmentId || defaultDepartment(jobTypeId),
     ownerId: cfg.ownerId || (sch ? sch.ownerId : 'm-colin'),
-    raisedBy: 'm-jake',
+    raisedBy: actor.by,
     start,
     end: cfg.end || (sch ? sch.end : new Date(NOW).toISOString()),
     liveFrom: cfg.liveFrom,
@@ -8773,7 +8881,7 @@ export function create(cfg: CreateConfig): Wof {
         : RATES.defaultFramework(cid);
     })(),
   };
-  record(w, { stage: 'wof', note: `WOF raised · job code ${w.jobCode}` });
+  record(w, { stage: 'wof', note: `WOF raised · job code ${w.jobCode}` }, actor);
   WOFS.push(w);
   if (sch) sch.wofId = w.id;
   save();

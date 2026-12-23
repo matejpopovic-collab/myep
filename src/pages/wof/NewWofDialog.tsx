@@ -240,7 +240,7 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
       serviceIds,
       notes: notes.trim(),
       scaleOverride: tier || null,
-    });
+    }, ROLES.actingActor());
     if (copySource && bringDeployments && copyBlocks.length) {
       const r = W.cloneDeployments(copySource, w, ROLES.actingActor());
       toast(

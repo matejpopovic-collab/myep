@@ -30,7 +30,9 @@ export const STAGE_TONE: Record<string, Tone> = {
 };
 
 export function StagePill({ wof }: { wof: W.Wof }) {
-  const st = W.stage(wof.stage);
+  // The step it is at, but in the stage's own word: a quoted WOF says so.
+  const step = W.stepOf(wof);
+  const st = step?.id === 'debrief' ? step : W.stage(wof.stage);
   const label = st
     ? `${st.n}. ${st.label}`
     : W.TERMINAL[wof.stage as W.TerminalId]?.label || wof.stage;
@@ -45,76 +47,87 @@ export function StagePill({ wof }: { wof: W.Wof }) {
 }
 
 /**
- * The eight-stage rail. The single most important piece of the new UI: it is
+ * The nine-step rail. The single most important piece of the new UI: it is
  * the picture of the business the briefing describes, and it tells an operator
  * at a glance where a job is and what is holding it up.
+ *
+ * A step is green when its own work is done, even if the job is still sitting on
+ * it, or when the job has moved past it. "Event created" and "Debrief" are facts
+ * about the event, so for those only the first counts. See `W.stepDone`.
  */
 export function StageRail({
   wof,
-  compact = false,
   details,
 }: {
   wof: W.Wof;
-  compact?: boolean;
-  /** One line per stage saying what is true of it on this job. Shown under
+  /** One line per step saying what is true of it on this job. Shown under
       every tile when given, so the rail is the only place a job's progress
       is told — there used to be a second, longer copy on the Overview. */
-  details?: (stageId: string) => string;
+  details?: (stepId: W.StepId) => string;
 }) {
-  const cur = W.stageIndex(wof.stage);
+  const at = W.stepOf(wof);
   /* A job that was STOPPED is not a job that finished, and the rail said it
      was: `isTerminal` covers complete, lost and cancelled alike, so every tile
      went green and a cancelled job read at a glance as a delivered one — the
      most misleading thing this component can say.
 
-     So a stopped job is drawn where it actually got to. Tiles before the stage
-     it was cancelled at are past, the stage itself is marked as where it
+     So a stopped job is drawn where it actually got to. Tiles before the step
+     it was cancelled at are past, the step itself is marked as where it
      stopped, and everything after it is plainly untouched. With no
      `cancellation` record to read — a stage set some other way — nothing is
      claimed as done, which is the honest default. */
   const stopped = wof.stage === 'cancelled' || wof.stage === 'lost';
-  const stoppedAt = stopped ? W.stageIndex(wof.cancellation?.fromStage ?? '') : -1;
+  const from = wof.cancellation?.fromStage;
+  const stoppedAt = stopped ? W.STEPS.find((s) => s.stages.some((x) => x === from))?.n ?? 0 : 0;
   const done = W.isTerminal(wof.stage) && !stopped;
+  const cur = at?.n ?? 0;
   const g = W.gate(wof);
+  const kit = HOP.prep(wof.id);
+  const kitLoaded = !!kit && HOP.PREP_STATES.indexOf(kit.state) >= HOP.PREP_STATES.indexOf('loaded');
 
   return (
-    <ol className="flex items-stretch gap-1 overflow-x-auto" aria-label="WOF lifecycle stage">
-      {W.STAGES.map((s, i) => {
-        const past = stopped ? i < stoppedAt : done || i < cur;
-        const halted = stopped && i === stoppedAt;
-        const now = !done && !stopped && i === cur;
+    <ol className="flex items-stretch gap-1 overflow-x-auto" aria-label="WOF lifecycle">
+      {W.STEPS.map((s) => {
+        const fact = !s.stages.length;
+        const past = fact
+          ? W.stepDone(wof, s.id)
+          : stopped
+            ? s.n < stoppedAt
+            : done || s.n < cur || W.stepDone(wof, s.id, kitLoaded);
+        const halted = stopped && s.n === stoppedAt;
+        const now = !done && !stopped && s.n === cur;
         const bg = past ? TONE_BG.healthy : now ? TONE_BG.info : TONE_BG.neutral;
         const fg = past ? TONE_HEX.healthy : now ? TONE_HEX.info : TONE_HEX.neutral;
-        const bd = now ? 'var(--accent)' : halted ? TONE_HEX.neutral : 'transparent';
+        const bd = now ? (past ? TONE_HEX.healthy : 'var(--accent)') : halted ? TONE_HEX.neutral : 'transparent';
         const blocked = now && g.block.length > 0;
         const warned = now && !g.block.length && g.warn.length > 0;
         /* What the current tile says under its name.
            "Current stage" is true and useless on a job that is stuck: a signed
-           quote sitting on Client sign-off because the yard is two buggies
+           quote sitting on Client approval because the yard is two buggies
            short reads, at a glance, as a client who has not signed. So the
-           tile says what the stage is actually waiting for — the signature
+           tile says what the step is actually waiting for — the signature
            when it is the signature, and plainly held when the job has done its
            part and something downstream is refusing. */
+        const word =
+          s.id === 'signoff' && wof.signoff ? 'Signed' : wof.stage === 'quote' ? 'Quoted' : '';
         const sub = halted
           ? `${W.TERMINAL[wof.stage as W.TerminalId]?.label || 'Stopped'} here`
           : !now
-          ? null
-          : s.id === 'signoff' && wof.signoff
-            ? blocked
-              ? 'Signed — held here'
-              : 'Signed'
+            ? null
             : blocked
-              ? 'Held here'
-              : 'Current stage';
+              ? word
+                ? `${word} — held here`
+                : 'Held here'
+              : word || 'Current stage';
         return (
-          <li key={s.id} className="flex-1" style={{ minWidth: compact ? 78 : 104 }}>
+          <li key={s.id} className="flex-1" style={{ minWidth: 104 }} aria-current={now ? 'step' : undefined}>
             <div
               className={`rounded-lg px-2.5 py-2 h-full ${now || halted ? 'shadow-card' : ''}`}
               style={{
                 background: bg,
                 border: `1px solid ${blocked ? TONE_HEX.critical : warned ? TONE_HEX.atRisk : bd}`,
               }}
-              title={s.requirement}
+              title={s.blurb}
             >
               <div className="flex items-center gap-1.5 mb-0.5">
                 <span className="text-[10px] font-bold tabular-nums" style={{ color: fg }}>
@@ -122,7 +135,7 @@ export function StageRail({
                 </span>
                 {past && (
                   <span style={{ color: TONE_HEX.healthy }}>
-                    <Icon name="check" decorative className="icon-sm" />
+                    <Icon name="check" title="Done" className="icon-sm" />
                   </span>
                 )}
                 {blocked && (
@@ -140,12 +153,17 @@ export function StageRail({
                 className="text-[11.5px] font-semibold leading-tight"
                 style={{ color: now || past || halted ? 'var(--ink)' : fg }}
               >
-                {compact ? s.short : s.label}
+                {s.label}
               </div>
-              {sub && !compact ? (
-                <div className="text-[10.5px] font-semibold mt-0.5" style={{ color: fg }}>{sub}</div>
+              {sub ? (
+                <div
+                  className={`text-[10.5px] mt-0.5 ${sub === 'Current stage' ? 'text-ink-3' : 'font-semibold'}`}
+                  style={sub === 'Current stage' ? undefined : { color: fg }}
+                >
+                  {sub}
+                </div>
               ) : null}
-              {details && !compact ? (
+              {details ? (
                 <div className="text-[10.5px] text-ink-3 leading-snug mt-1">{details(s.id)}</div>
               ) : null}
             </div>
@@ -161,7 +179,7 @@ export function StageRail({
             <div className="text-[11.5px] font-semibold text-ink leading-tight">
               {W.TERMINAL[wof.stage as W.TerminalId]?.label || wof.stage}
             </div>
-            {stopped && !compact && wof.cancellation ? (
+            {stopped && wof.cancellation ? (
               <div className="text-[10.5px] text-ink-3 mt-0.5">
                 {fmtDate(wof.cancellation.at)}
               </div>

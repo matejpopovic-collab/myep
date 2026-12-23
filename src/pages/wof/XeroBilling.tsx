@@ -140,7 +140,7 @@ export function XeroBillingCard({ w }: { w: W.Wof }) {
           'invoice',
           dep.due > 0 ? '2 · Final invoice' : 'Invoice',
           W.billingDoc(w, 'invoice'),
-          'Written when the job reaches the Invoice stage: the contract and variations, less the deposit.',
+          'Written when the job reaches the Balance invoice stage: the contract and variations, less the deposit.',
         )}
       </div>
       {raising ? <RaiseXeroDialog w={w} kind={raising} onClose={() => setRaising(null)} /> : null}
