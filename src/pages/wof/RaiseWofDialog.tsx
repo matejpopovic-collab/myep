@@ -16,6 +16,7 @@ import * as ROLES from '@/lib/roles';
 import * as SD from '@/lib/standarddocs';
 import * as W from '@/lib/wof';
 import * as WINDOW from '@/lib/wofwindow';
+import { PeopleFields } from './PeopleFields';
 
 export function RaiseWofDialog({ r, onClose }: { r: W.CalendarRow; onClose: () => void }) {
   const navigate = useNavigate();
@@ -28,6 +29,7 @@ export function RaiseWofDialog({ r, onClose }: { r: W.CalendarRow; onClose: () =
   const [ownerId, setOwnerId] = useState(
     s ? s.ownerId : (MANAGERS.find((m) => m.id === ROLES.actingActor().by) ?? MANAGERS[0]).id,
   );
+  const [people, setPeople] = useState<W.ResponsiblePeople>({});
   const jt = typeId ? jobType(typeId) : undefined;
 
   const kv = (k: string, v: string) => (
@@ -46,7 +48,7 @@ export function RaiseWofDialog({ r, onClose }: { r: W.CalendarRow; onClose: () =
     }
     const w = W.create({
       scheduleId: r.scheduleId, title: r.name, clientId: r.clientId, jobTypeId: typeId,
-      start: r.start, end: r.end, ownerId, venue: r.venue,
+      start: r.start, end: r.end, ownerId, people, venue: r.venue,
       ...(r.event ? { office: r.event.office } : {}),
     }, ROLES.actingActor());
     if (r.event) W.ensureStaffingEvent(w, { adopt: r.event.id }, ROLES.actingActor());
@@ -61,7 +63,7 @@ export function RaiseWofDialog({ r, onClose }: { r: W.CalendarRow; onClose: () =
   return (
     <Modal
       title={`Raise a WOF for ${r.name}`}
-      width={520}
+      width={640}
       onClose={onClose}
       footer={
         <>
@@ -88,7 +90,7 @@ export function RaiseWofDialog({ r, onClose }: { r: W.CalendarRow; onClose: () =
         {s ? kv('Job type', jt?.label || s.type) : null}
       </div>
       {s ? null : (
-        <div className="grid grid-cols-2 gap-3 mb-4">
+        <div className="mb-4">
           <label className="block">
             <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
               Job type <span className="text-status-critical">*</span>
@@ -102,18 +104,11 @@ export function RaiseWofDialog({ r, onClose }: { r: W.CalendarRow; onClose: () =
               ))}
             </select>
           </label>
-          <label className="block">
-            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Manager</span>
-            <select className="field" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
-              {MANAGERS.filter((m) => m.id !== 'm-fd').map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
         </div>
       )}
+      <div className="mb-4">
+        <PeopleFields ownerId={ownerId} onOwner={setOwnerId} people={people} onPeople={setPeople} />
+      </div>
       <p className="text-[12.5px] text-ink-3 leading-relaxed">
         {jt
           ? `A document checklist of ${jt.docs.length} items will be created from the job type, with due dates worked back from the event date.`

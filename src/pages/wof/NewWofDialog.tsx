@@ -22,7 +22,7 @@ import { Modal } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
 import { countLabel, fmtDate, money } from '@/lib/format';
 import {
-  CLIENTS, DEPARTMENTS, JOB_TYPES, MANAGERS, SERVICE_TYPES, TEAM, TEAM_BANDS,
+  CLIENTS, DEPARTMENTS, JOB_TYPES, MANAGERS, SERVICE_TYPES,
   client as clientById, jobType,
 } from '@/data/db';
 import * as C from '@/lib/classification';
@@ -31,15 +31,7 @@ import * as W from '@/lib/wof';
 import * as SD from '@/lib/standarddocs';
 import * as ROLES from '@/lib/roles';
 import { LiveWindowField } from './LiveWindowField';
-
-/** The responsible-people slots offered when raising. The account manager is
- *  left to the Event info tab; "Created by" above already names the owner. */
-const PEOPLE_FIELDS: { key: keyof W.ResponsiblePeople; label: string }[] = [
-  { key: 'opsLead', label: 'Ops manager lead' },
-  { key: 'opsSupport', label: 'Ops manager support' },
-  { key: 'onsiteLead', label: 'Ops lead onsite' },
-  { key: 'directorCover', label: 'Director cover' },
-];
+import { PeopleFields } from './PeopleFields';
 
 const SVC = hueVars('blue');
 
@@ -394,32 +386,18 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
           </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block">
-            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
-              Client <span className="text-status-critical">*</span>
-            </span>
-            <select className="field" value={clientId} onChange={(e) => pickClient(e.target.value)}>
-              {CLIENTS.filter((c) => c.status === 'active').map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block">
-            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
-              Created by <span className="text-status-critical">*</span>
-            </span>
-            <select className="field" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
-              {MANAGERS.filter((m) => m.id !== 'm-fd').map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} — {m.role}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <label className="block">
+          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+            Client <span className="text-status-critical">*</span>
+          </span>
+          <select className="field" value={clientId} onChange={(e) => pickClient(e.target.value)}>
+            {CLIENTS.filter((c) => c.status === 'active').map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <div>
           <div className="grid grid-cols-2 gap-3">
@@ -513,21 +491,19 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
           </label>
         </div>
 
-        <label className="block">
-          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Staff meeting point</span>
-          <input
-            className="field"
-            placeholder="e.g. Steward cabin, Main Car Park Gate C"
-            value={meet}
-            onChange={(e) => setMeet(e.target.value)}
-          />
-          <span className="block text-[11px] text-ink-3 mt-1">
-            Workers see this on the shift, so write it as directions rather than a code.
-          </span>
-        </label>
-
-        {/* Classification & people ------------------------------------- */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block">
+            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Staff meeting point</span>
+            <input
+              className="field"
+              placeholder="e.g. Steward cabin, Main Car Park Gate C"
+              value={meet}
+              onChange={(e) => setMeet(e.target.value)}
+            />
+            <span className="block text-[11px] text-ink-3 mt-1">
+              Workers see this on the shift, so write it as directions rather than a code.
+            </span>
+          </label>
           <label className="block">
             <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Tier / classification</span>
             <select className="field" value={tier} onChange={(e) => setTier(e.target.value)}>
@@ -544,28 +520,9 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
               ))}
             </select>
           </label>
-          {PEOPLE_FIELDS.map((r) => (
-            <label key={r.key} className="block">
-              <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">{r.label}</span>
-              <select
-                className="field"
-                value={people[r.key] || ''}
-                onChange={(e) => setPeople((p) => ({ ...p, [r.key]: e.target.value || null }))}
-              >
-                <option value="">Not assigned</option>
-                {TEAM_BANDS.map((band) => (
-                  <optgroup key={band} label={band}>
-                    {TEAM.filter((t) => t.band === band && t.active).map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} — {t.role}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-          ))}
         </div>
+
+        <PeopleFields ownerId={ownerId} onOwner={setOwnerId} people={people} onPeople={setPeople} />
 
         <fieldset className="min-w-0">
           <legend className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Service types</legend>
