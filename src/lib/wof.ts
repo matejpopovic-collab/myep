@@ -43,14 +43,14 @@
 
 import * as WINDOW from './wofwindow';
 import {
-  ATTENDANCE, CLIENTS, DEFAULT_CARD, EMPLOYEES, EVENTS, EVENT_SCHEDULE, NOW,
+  ATTENDANCE, CLIENTS, DEFAULT_CARD, EMPLOYEES, EVENTS, EVENT_SCHEDULE, NOW, RATE_CARDS,
   charge as chargeById, client as clientById, docType, employee as employeeById,
-  event as eventById, jobType, manager as managerById, rateAt,
+  event as eventById, jobType, manager as managerById, rateAt, rateCard,
   officeName, schedule as scheduleById, tieredCharge,
 } from '@/data/db';
 import { SHIFT_DAYS, shiftDeep, shiftISO } from '@/data/clock';
 import type {
-  AttendanceOutcome, ChargeKind, ChargeUnit, EpEvent, EventLocation, ResolvedRate, Split, Tone,
+  AttendanceOutcome, ChargeKind, ChargeUnit, EpEvent, EventLocation, RateCard, ResolvedRate, Split, Tone,
 } from '@/data/types';
 import { addDays, countLabel, dayDiff, fmtDate, money, round2, timing } from './format';
 import { eventCoverage } from './coverage';
@@ -285,6 +285,8 @@ export interface LineConfig {
   framework?: string | null;
   /** When the hours are worked — the date the framework's floor is read at. */
   workedOn?: string | null;
+  /** The job's rate card. Leave it off and the client's own card applies. */
+  cardId?: string | null;
   /**
    * Price this line AT a rate already resolved, instead of resolving one.
    *
@@ -828,6 +830,11 @@ export interface Wof {
    * client's Rates tab; absent means NLW. Read it through `wageFramework(w)`.
    */
   wageFramework?: string | null;
+  /**
+   * The rate card this job is priced from, when it is NOT the client's own.
+   * Absent means "whatever the client is on". Read it through `jobCardId(w)`.
+   */
+  rateCardId?: string | null;
   signoff: Signoff | null;
   deposit: DepositRecord | null;
   lines: LineItem[];
@@ -1110,7 +1117,7 @@ export function line(chargeId: string, cfg: LineConfig = {}): LineItem {
   // order of precedence is written down — see `lib/rates.ts`. An explicit
   // `snap` bypasses all of it; see the note on `LineConfig.snap`.
   const snap =
-    cfg.snap !== undefined ? cfg.snap : RATES.rateFor(chargeId, cfg.clientId, shiftISO(pricedAt), cfg.framework, cfg.workedOn);
+    cfg.snap !== undefined ? cfg.snap : RATES.rateFor(chargeId, cfg.clientId, shiftISO(pricedAt), cfg.framework, cfg.workedOn, cfg.cardId);
   const source = cfg.source || 'quote';
   return {
     // A variation starts unanswered by the client. Quote lines carry no
@@ -4115,6 +4122,10 @@ export function load(): Wof[] {
         // or pencilled in this browser went back to its seed on reload.
         confirmed: s.confirmed !== undefined ? s.confirmed : w.confirmed,
         hold: s.hold !== undefined ? s.hold : w.hold,
+        // What the job is priced under. The re-priced lines are saved, so left
+        // off this list the job reads as one card and charges another.
+        wageFramework: s.wageFramework !== undefined ? s.wageFramework : w.wageFramework,
+        rateCardId: s.rateCardId !== undefined ? s.rateCardId : w.rateCardId,
         history: s.history || [],
         // The deployment registers are operator-editable state, so saved values
         // win — exactly like `quotedAt` above. Left off this list, a car park
@@ -6131,10 +6142,11 @@ export function payFloor(w: Wof | null | undefined, when: string | Date, role?: 
   return card ? Math.max(floor, card.pay) : floor;
 }
 
-/** What `line()` needs to price staff under this job's framework. */
-export const wageCfg = (w: Wof): { framework: WAGES.WageFrameworkId; workedOn: string } => ({
+/** What `line()` needs to price a line for this job: its framework and its rate card. */
+export const wageCfg = (w: Wof): { framework: WAGES.WageFrameworkId; workedOn: string; cardId: string } => ({
   framework: wageFramework(w),
   workedOn: w.start,
+  cardId: jobCardId(w),
 });
 
 /** The frameworks this job could be moved to — the ones set up on its client. */
@@ -6180,7 +6192,7 @@ export function wageFrameworkPreview(
     .map((l) => {
       // Priced on the day the line was, so the framework is the ONLY thing that
       // moves — a rate rise since is a separate, deliberate re-price.
-      const snap = RATES.rateFor(l.chargeId, w.clientId, l.addedAt || NOW, to, w.start);
+      const snap = RATES.rateFor(l.chargeId, w.clientId, l.addedAt || NOW, to, w.start, jobCardId(w));
       const after = snap ? lineValue({ ...l, snap }) : lineValue(l);
       return { line: l, before: lineValue(l), after, snap };
     });
@@ -6217,12 +6229,95 @@ export function setWageFramework(
   return { ok: true, moved: plan.length, delta };
 }
 
+/* ==========================================================================
+   RATE CARD — which of the three cards this job is priced from
+   ========================================================================== */
+
+/**
+ * The card this job is priced from: its own when it has been moved, otherwise
+ * the client's. A one-off on short notice for a Standard account is quoted on
+ * Premium without moving every other job that account has.
+ */
+export const jobCardId = (w: Wof): string =>
+  w.rateCardId ? rateCard(w.rateCardId).id : RATES.clientCardId(w.clientId);
+
+export const jobCard = (w: Wof): RateCard => rateCard(jobCardId(w));
+
+/** Why this job's rate card cannot be changed, or null. */
+export function rateCardBlock(w: Wof): string | null {
+  if (w.signoff) return 'The client has signed this quote, so its prices are fixed.';
+  if (w.stage === 'lost' || w.stage === 'cancelled') return 'This job is closed.';
+  return null;
+}
+
+/**
+ * What pricing this job from `to` does to each quoted line, before it is done.
+ *
+ * Only the card moves. Each line is read at the rate version it already holds,
+ * so a rise in the table of charges since stays a separate, deliberate
+ * re-price. A price agreed with the client beats any card and is left out.
+ */
+export function rateCardPreview(
+  w: Wof,
+  to: string,
+): { line: LineItem; before: number; after: number; snap: ResolvedRate }[] {
+  return quoteLines(w).flatMap((l) => {
+    if (!l.snap || l.snap.basis === 'client' || (l.snap.cardId || DEFAULT_CARD) === to) return [];
+    const snap = RATES.frameworkRate(l.chargeId, l.snap.rateVersion, to, wageFramework(w), w.start);
+    return snap ? [{ line: l, before: lineValue(l), after: lineValue({ ...l, snap }), snap }] : [];
+  });
+}
+
+/** What the quote would total on a card. */
+export const quoteValueOnCard = (w: Wof, to: string): number =>
+  round2(quoteValue(w) + rateCardPreview(w, to).reduce((s, p) => s + p.after - p.before, 0));
+
+/**
+ * Price this job from `to`. Also accepts the card the job is already on, which
+ * brings over any line still priced on another one.
+ */
+export function setJobCard(
+  w: Wof,
+  to: string,
+  actor: Actor = OPERATOR,
+): { ok: boolean; reason?: string; moved?: number; delta?: number } {
+  if (!RATE_CARDS.some((c) => c.id === to)) return { ok: false, reason: 'No such rate card.' };
+  const block = rateCardBlock(w);
+  if (block) return { ok: false, reason: block };
+  const from = jobCard(w);
+  const plan = rateCardPreview(w, to);
+  if (from.id === to && !plan.length) return { ok: true, moved: 0, delta: 0 };
+  const before = quoteValue(w);
+  plan.forEach((p) => {
+    p.line.snap = p.snap;
+  });
+  const after = quoteValue(w);
+  const delta = round2(after - before);
+  // Back on the client's own card means following it again, not pinning it.
+  if (to === RATES.clientCardId(w.clientId)) delete w.rateCardId;
+  else w.rateCardId = to;
+  const what = from.id === to ? `Lines brought onto the ${from.label} rate card` : `Rate card changed: ${from.label} → ${rateCard(to).label}`;
+  record(
+    w,
+    {
+      stage: w.stage,
+      note: `${what}${plan.length ? ` · ${countLabel(plan.length, 'line')} re-priced, ${delta >= 0 ? '+' : '−'}${money(Math.abs(delta))}` : ''}`,
+    },
+    actor,
+  );
+  // This text is printed on the client's next document, so it says what moved
+  // for them and not which card EP has them on.
+  if (delta) noteChange(w, 'quote', `Prices updated on ${countLabel(plan.length, 'line')} — ${money(before)} → ${money(after)}`, actor);
+  save();
+  return { ok: true, moved: plan.length, delta };
+}
+
 /** Explicit, audited re-pricing. Never automatic. */
 export function repriceLine(w: Wof, lineId: string, actor: Actor = OPERATOR): boolean {
   const l = w.lines.find((x) => x.id === lineId);
   if (!l) return false;
   const before = lineValue(l);
-  l.snap = RATES.rateFor(l.chargeId, w.clientId, NOW, wageFramework(w), w.start);
+  l.snap = RATES.rateFor(l.chargeId, w.clientId, NOW, wageFramework(w), w.start, jobCardId(w));
   record(
     w,
     {

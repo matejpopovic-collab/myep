@@ -501,7 +501,7 @@ export function DeploymentBuilder({
      will resolve it when the button is pressed. Priced from `rateAt` the
      preview would total one figure and the quote another, and the operator
      would find out on the document. */
-  const priced = (id: string) => RATES.rateFor(id, w.clientId, NOW, W.wageFramework(w), w.start);
+  const priced = (id: string) => RATES.rateFor(id, w.clientId, NOW, W.wageFramework(w), w.start, W.jobCardId(w));
   const basisOf = (id: string) => priced(id)?.basis || 'standard';
 
   /* Said once, under the list, rather than on every row. The rows carry the
@@ -509,7 +509,7 @@ export function DeploymentBuilder({
      the number an operator later swears the rate card does not have. */
   const agreedCount = RATES.clientPrices(w.clientId, W.wageFramework(w)).length;
   const clientRateNote = (() => {
-    const card = RATES.clientCard(w.clientId);
+    const card = W.jobCard(w);
     const who = clientById(w.clientId)?.name || 'this client';
     const cardPart =
       card.id === DEFAULT_CARD
@@ -623,7 +623,7 @@ export function DeploymentBuilder({
       data-tip={
         basisOf(c.id) === 'standard'
           ? undefined
-          : `${basisOf(c.id) === 'client' ? 'Agreed with this client' : `${RATES.clientCard(w.clientId).label} card`} — published ${money(priced(c.id)?.listCharge ?? c.charge, { currency: priced(c.id)?.currency })}`
+          : `${basisOf(c.id) === 'client' ? 'Agreed with this client' : `${W.jobCard(w).label} card`} — published ${money(priced(c.id)?.listCharge ?? c.charge, { currency: priced(c.id)?.currency })}`
       }
       style={basisOf(c.id) === 'standard' ? undefined : { color: TONE_HEX.info }}
     >

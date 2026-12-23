@@ -570,6 +570,7 @@ export function ChargePicker({
   clientId,
   framework,
   workedOn,
+  cardId,
   id,
 }: {
   value: string;
@@ -579,6 +580,8 @@ export function ChargePicker({
   /** The job's wage framework — moves the staff prices offered. */
   framework?: string | null;
   workedOn?: string | null;
+  /** The job's rate card, when there is a job in hand. */
+  cardId?: string | null;
   id?: string;
 }) {
   const groups = (
@@ -624,7 +627,7 @@ export function ChargePicker({
                 // offered only on a job whose framework lists it.
                 RATES.offeredUnder(c.id, framework),
             )
-            .map((c) => ({ c, r: RATES.rateFor(c.id, clientId, NOW, framework, workedOn) }))
+            .map((c) => ({ c, r: RATES.rateFor(c.id, clientId, NOW, framework, workedOn, cardId) }))
             // Staff in the rate card's order: by category, most senior first.
             .sort((x, y) => (x.r?.payCategory ?? 0) - (y.r?.payCategory ?? 0))
             .map(({ c, r }) => (

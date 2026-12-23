@@ -57,6 +57,7 @@ import { DocActions, DocFileLine, SendBackDialog, UploadJobDocDialog } from './w
 import * as JF from '@/lib/jobfiles';
 import EventInfoTab from './wof/EventInfoTab';
 import { WageFrameworkRow } from './wof/WageFramework';
+import { RateCardRow } from './wof/RateCard';
 import * as WAGES from '@/lib/wages';
 import * as A from '@/lib/allocation';
 
@@ -807,6 +808,7 @@ function OverviewTab({
           <Row label="Payment terms" value={`${client.termsDays} days`} />
           <Row label="Deposit policy" value={`${dep.pct}%`} />
           <Row label="Wage framework" value={WAGES.framework(W.wageFramework(w)).label} />
+          <Row label="Rate card" value={W.jobCard(w).label} />
           <Row label="Agreement" value={client.agreement || '—'} />
           <Row
             label="Billing email"
@@ -1933,6 +1935,7 @@ function QuoteTab({ w, onDialog }: { w: W.Wof; onDialog: (d: Dialog) => void }) 
       ) : null}
 
       <WageFrameworkRow w={w} />
+      <RateCardRow w={w} />
 
       <Section
         title="Quote"

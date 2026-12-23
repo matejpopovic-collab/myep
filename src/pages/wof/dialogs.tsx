@@ -287,7 +287,7 @@ export function AddLineDialog({
      resolves through the client's card and price list, so a preview built from
      `rateAt` would quote one number on screen and another onto the job — the
      exact class of lie this whole rebuild exists to remove. */
-  const rate = RATES.rateFor(ch.id, w.clientId, NOW, W.wageFramework(w), w.start)!;
+  const rate = RATES.rateFor(ch.id, w.clientId, NOW, W.wageFramework(w), w.start, W.jobCardId(w))!;
   const published = rateAt(ch.id, NOW)!;
   const q = Number(qty) || 0;
   // `each` is a count of things, not a duration — there is nothing for a
@@ -412,7 +412,7 @@ export function AddLineDialog({
       <div className="space-y-4">
         <label className="block">
           <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">From the table of charges</span>
-          <ChargePicker value={chargeId} onChange={setChargeId} clientId={w.clientId} framework={W.wageFramework(w)} workedOn={w.start} />
+          <ChargePicker value={chargeId} onChange={setChargeId} clientId={w.clientId} framework={W.wageFramework(w)} workedOn={w.start} cardId={W.jobCardId(w)} />
         </label>
         {isStaff ? (
           slots.length ? (
@@ -628,7 +628,7 @@ export function AddLineDialog({
               ) : null}
               {rate.basis && rate.basis !== 'standard' ? (
                 <span style={{ color: TONE_HEX.info }}>
-                  ({rate.basis === 'client' ? 'agreed with this client' : `${RATES.clientCard(w.clientId).label} card`}
+                  ({rate.basis === 'client' ? 'agreed with this client' : `${W.jobCard(w).label} card`}
                   , published {money(published.charge)})
                 </span>
               ) : null}

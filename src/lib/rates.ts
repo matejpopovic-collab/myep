@@ -403,7 +403,7 @@ export function accountsOnCard(cardId: string): number {
  * What `clientId` is charged for `chargeId` on `when` — the one function
  * quoting calls, and the only place the order of precedence is written down.
  *
- *     an agreed price   beats   the account's card   beats   the published rate
+ *     an agreed price   beats   the job's or account's card   beats   the published rate
  *
  * `clientId` is optional so a screen with no account in hand (the rate card
  * itself, the stock register) resolves the published rate exactly as it always
@@ -418,8 +418,11 @@ export function rateFor(
       job quoted in November and run next June is a different number. Defaults
       to `when`. */
   workedOn?: string | Date | null,
+  /** The card the JOB is on, where it has been moved off the client's own
+      (`W.jobCardId`). Leave it off and the client's card applies. */
+  jobCardId?: string | null,
 ): ResolvedRate | null {
-  const cardId = clientCardId(clientId);
+  const cardId = jobCardId ? rateCard(jobCardId).id : clientCardId(clientId);
   const fw: WageFrameworkId = WAGES.isFramework(frameworkId) ? frameworkId : 'nlw';
   const base = frameworkRate(chargeId, when, cardId, fw, workedOn);
   if (!base) return null;

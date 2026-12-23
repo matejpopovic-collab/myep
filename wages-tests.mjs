@@ -14,6 +14,7 @@
      5. Every timesheet on a framework job is paid at least its floor.
      6. Lines priced under a framework are not reported stale for it.
      7. It all survives a reload, and an old journal still loads.
+     8. A job can be priced from a rate card other than its client's.
 
    Run:  node wages-tests.mjs
    ========================================================================== */
@@ -281,6 +282,50 @@ ok('Ireland is refused while a role on the quote is not on its card — none her
    W.setWageFramework(lj, 'ilw').ok === true);
 eq('  · the line is now a euro line', lj.lines.find((l) => l.id === tm.id).snap.currency, 'EUR');
 eq('  · at the Ireland Rate C', W.lineRate(lj.lines.find((l) => l.id === tm.id)), 30.87);
+
+group('The rate card, per job');
+RT.setClientFrameworks('c-21', ['nlw', 'rlw'], 'rlw');
+const own = RT.clientCardId('c-21');
+const rj = W.create({ title: 'WAGES — job card', clientId: 'c-21', start: '2026-11-20T08:00:00', end: '2026-11-21T18:00:00' });
+eq('a job starts on its client\'s card', W.jobCardId(rj), own);
+const rs = W.addLine(rj, LB('Car Park Steward').id, { qty: 2, units: 10 });
+const rk = W.addLine(rj, 'ch-kit-radio', { qty: 4, units: 1 });
+eq('  · and is priced from it', rs.snap.charge, 25.06);
+const promised = W.quoteValueOnCard(rj, 'standard');
+const kitWas = rk.snap.charge;
+ok('looking at another card moves nothing', rs.snap.charge === 25.06 && W.jobCardId(rj) === own);
+ok('the job moves to Standard', W.setJobCard(rj, 'standard').ok);
+eq('  · staff to Rate A', rs.snap.charge, 21.93);
+ok('  · kit moves too', rk.snap.charge < kitWas);
+eq('  · the total is the one that was offered', W.quoteValue(rj), promised);
+ok('  · no line reads as stale for it', !W.lineIsStale(rs) && !W.lineIsStale(rk));
+eq('  · the client stays on their own card', RT.clientCardId('c-21'), own);
+eq('a line added afterwards is on the job\'s card', W.addLine(rj, LB('Car Park Steward').id, { qty: 1, units: 5 }).snap.cardId, 'standard');
+W.repriceLine(rj, rs.id);
+eq('re-pricing a line keeps the job\'s card', rs.snap.cardId, 'standard');
+W.setWageFramework(rj, 'nlw');
+eq('changing wage framework keeps it too', rs.snap.charge, 20.54);
+ok('the client\'s document never names the card',
+   W.pendingChanges(rj).length > 0 && !W.pendingChanges(rj).some((c) => /Standard|Premium|rate card changed/i.test(c.text)));
+rs.snap = { ...rs.snap, basis: 'client', charge: 19 };
+W.setJobCard(rj, 'preferred');
+eq('an agreed price is not moved by a card', rs.snap.charge, 19);
+// A seeded job is rebuilt from the seed on load with saved fields laid over it.
+const sj = W.all().find((x) => /^wof-1\d\d$/.test(x.id) && !W.rateCardBlock(x) && W.quoteLines(x).length);
+const sjTo = W.jobCardId(sj) === 'premium' ? 'preferred' : 'premium';
+W.setJobCard(sj, sjTo);
+RT.setClientFrameworks(sj.clientId, ['nlw', 'llw'], 'nlw');
+const sjMoved = W.setWageFramework(sj, 'llw').ok;
+({ WG, RT, W, R, PR, DB } = await boot());
+const sj2 = W.byId(sj.id);
+ok('a seeded job keeps its card over a reload', W.jobCardId(sj2) === sjTo && W.rateCardPreview(sj2, sjTo).length === 0);
+ok('  · and its wage framework', sjMoved && W.wageFramework(sj2) === 'llw');
+const rj2 = W.byId(rj.id);
+eq('it survives a reload', W.jobCardId(rj2), 'preferred');
+W.setJobCard(rj2, own);
+ok('back on the client\'s card, the job follows the client again', rj2.rateCardId === undefined && W.jobCardId(rj2) === own);
+rj2.signoff = { signedAt: '2026-11-13T09:00:00' };
+ok('a signed job is fixed', W.setJobCard(rj2, 'standard').ok === false && W.jobCardId(rj2) === own);
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);
