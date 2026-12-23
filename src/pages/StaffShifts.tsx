@@ -163,7 +163,7 @@ export default function StaffShiftsPage() {
       <div className="flex flex-wrap gap-3 mb-5">
         <Kpi
           label="Shifts booked"
-          value={upcoming.filter((r) => r.kind === 'booked').length}
+          value={upcoming.filter(holds).length}
           sub={nextUp ? `Next: ${fmtDate(nextUp.start)}` : 'Nothing booked yet'}
           tone="info"
         />

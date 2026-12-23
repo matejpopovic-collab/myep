@@ -68,8 +68,8 @@ export default function DeploymentPage() {
     <div className="max-w-[1440px]">
       <PageHeader
         crumbs={[
-          { label: 'WOF pipeline', to: '/wofs' },
-          { label: w.ref, to: back },
+          { label: 'WOF pipeline', onClick: () => leave('/wofs') },
+          { label: w.ref, onClick: () => leave(back) },
           { label: editing ? 'Edit deployment' : 'Add a deployment' },
         ]}
         title={

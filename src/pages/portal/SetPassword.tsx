@@ -24,13 +24,22 @@ export default function PortalSetPasswordPage({ kind }: { kind: PU.LinkKind }) {
   const navigate = useNavigate();
   const toast = useToast();
 
-  // Read once: setting the password spends the link, and the page should not
-  // flip to "already used" under the person's cursor as it does.
-  const [info] = useState(() => PU.linkInfo(token));
+  // Read once per token: setting the password spends the link, and the page
+  // should not flip to "already used" under the person's cursor as it does,
+  // while navigating to a different `:token` route still loads the new link.
+  const [seenToken, setSeenToken] = useState(token);
+  const [info, setInfo] = useState(() => PU.linkInfo(token));
   const [pw, setPw] = useState('');
   const [confirm, setConfirm] = useState('');
   const [shown, setShown] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  if (seenToken !== token) {
+    setSeenToken(token);
+    setInfo(PU.linkInfo(token));
+    setPw('');
+    setConfirm('');
+    setError(null);
+  }
 
   const u = info.user;
   const company = u ? clientById(u.clientId)?.name ?? '' : '';
@@ -170,9 +179,11 @@ function DeadLink({ info, kind, company }: { info: PU.LinkInfo; kind: PU.LinkKin
             Send a new link
           </Link>
         ) : null}
-        <Link to="/portal/login" className={c.cta === 'forgot' ? 'btn btn-secondary' : 'btn btn-primary'}>
-          Go to sign in
-        </Link>
+        {c.cta !== 'none' ? (
+          <Link to="/portal/login" className={c.cta === 'forgot' ? 'btn btn-secondary' : 'btn btn-primary'}>
+            Go to sign in
+          </Link>
+        ) : null}
       </div>
     </AuthLayout>
   );

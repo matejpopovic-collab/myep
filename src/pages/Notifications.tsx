@@ -21,7 +21,8 @@ import { TONE_HEX } from '@/lib/status';
 import { fmtDateFull, fmtTime } from '@/lib/format';
 import { NOW } from '@/data/db';
 import * as NOTIF from '@/lib/notifications';
-import { useNotificationsVersion } from '@/lib/useStore';
+import * as PORTAL from '@/lib/portal';
+import { useNotificationsVersion, useRolesVersion } from '@/lib/useStore';
 import type { AppNotification, NotificationType } from '@/data/types';
 
 type Filter = 'all' | NotificationType;
@@ -60,6 +61,7 @@ function relative(at: string): string {
 
 export default function NotificationsPage() {
   const toast = useToast();
+  useRolesVersion();
   const [type, setType] = useState<Filter>('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
   useNotificationsVersion();
@@ -213,14 +215,20 @@ function NotificationRow({
               aria-label="Unread"
             />
           ) : null}
-          <Link
-            to={n.link}
-            className={`text-[14px] font-semibold no-underline hover:text-accent hover:underline ${
-              isRead ? 'text-ink-2' : 'text-ink'
-            }`}
-          >
-            {n.title}
-          </Link>
+          {PORTAL.canAccess(n.link.split(/[?#]/)[0]) ? (
+            <Link
+              to={n.link}
+              className={`text-[14px] font-semibold no-underline hover:text-accent hover:underline ${
+                isRead ? 'text-ink-2' : 'text-ink'
+              }`}
+            >
+              {n.title}
+            </Link>
+          ) : (
+            <span className={`text-[14px] font-semibold ${isRead ? 'text-ink-2' : 'text-ink'}`}>
+              {n.title}
+            </span>
+          )}
         </div>
         <p className="text-[13px] text-ink-2 leading-relaxed">{n.body}</p>
         <div className="flex items-center gap-2 mt-1.5">

@@ -501,12 +501,14 @@ function AdjustDialog({
   const [tout, setOut] = useState(c.actualOut ? fmtTime(c.actualOut) ?? '' : '');
   const [note, setNote] = useState('');
 
+  const sameTime = !!tin && !!tout && tout === tin;
   const save = () => {
+    if (!tin || !tout || sameTime) return;
     const day = c.scheduledIn.slice(0, 10);
     const inAt = `${day}T${tin}:00`;
     let outAt = `${day}T${tout}:00`;
-    // Out at or before in means the shift ran past midnight.
-    if (tout <= tin) {
+    // Out strictly before in means the shift ran past midnight.
+    if (tout < tin) {
       const d = new Date(outAt);
       d.setDate(d.getDate() + 1);
       outAt = `${EV.local(d)}:00`;

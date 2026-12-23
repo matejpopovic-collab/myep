@@ -33,7 +33,7 @@ import type { Client } from '@/data/types';
 import * as PU from '@/lib/portalusers';
 import * as CLIENT_STORE from '@/lib/clients';
 import * as ROLES from '@/lib/roles';
-import { useClientsVersion } from '@/lib/useStore';
+import { useClientsVersion, useRolesVersion } from '@/lib/useStore';
 
 const PER_PAGE = 15;
 type SortKey = 'name' | 'code' | 'status';
@@ -53,6 +53,7 @@ export default function ClientsPage() {
   const [params, setParams] = useSearchParams();
 
   const [q, setQ] = useState('');
+  useRolesVersion();
   const [status, setStatus] = useState('active');
   const [hasTags, setHasTags] = useState('all');
   const [junkOnly, setJunkOnly] = useState(false);
@@ -161,7 +162,7 @@ export default function ClientsPage() {
               toast(junkOnly ? 'Showing all clients.' : 'Showing only clients with an invalid code.');
             }}
           >
-            Review these
+            {junkOnly ? 'Show all clients' : 'Review these'}
           </button>
         </div>
       ) : null}
@@ -440,17 +441,24 @@ function Row({
             },
             { label: 'Rates & agreements', icon: 'trendUp', onSelect: () => onOpen('rates') },
             { label: 'Documents', icon: 'fileText', onSelect: () => onOpen('documents') },
-            { label: 'View events', icon: 'events', onSelect: () => navigate(`/events?client=${c.id}`) },
+            ...(ROLES.can('staffing.view')
+              ? [{ label: 'View events', icon: 'events', onSelect: () => navigate(`/events?client=${c.id}`) }]
+              : []),
             '-',
             {
               label: c.status === 'active' ? 'Deactivate client' : 'Reactivate client',
               icon: c.status === 'active' ? 'ban' : 'checkCircle',
               disabled: !ROLES.can('clients.edit'),
               hint: ROLES.denial('clients.edit') || undefined,
-              onSelect: () =>
-                onToast(`${c.name} ${c.status === 'active' ? 'deactivated' : 'reactivated'}.`, {
-                  tone: c.status === 'active' ? 'neutral' : 'healthy',
-                }),
+              onSelect: () => {
+                const nextStatus = c.status === 'active' ? 'inactive' : 'active';
+                const res = CLIENT_STORE.updateClient(c.id, { status: nextStatus });
+                if (res.ok) {
+                  onToast(`${c.name} ${nextStatus === 'inactive' ? 'deactivated' : 'reactivated'}.`, {
+                    tone: nextStatus === 'inactive' ? 'neutral' : 'healthy',
+                  });
+                }
+              },
             },
             {
               label: 'Delete client', icon: 'trash', danger: true,

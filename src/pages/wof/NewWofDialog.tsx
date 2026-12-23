@@ -189,7 +189,14 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
       toast('Give the event a name.', { tone: 'critical' });
       return;
     }
-    if (codeError || dateError) return;
+    if (codeError) {
+      toast(codeError, { tone: 'critical' });
+      return;
+    }
+    if (dateError) {
+      toast(dateError, { tone: 'critical' });
+      return;
+    }
 
     // Clamp before storing rather than relying on the reader to do it. 999 is
     // this form's "to the end of the job" and has no business reaching the WOF.
@@ -253,7 +260,13 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={save}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!!codeError || !!dateError}
+            title={codeError || dateError || undefined}
+            onClick={save}
+          >
             Raise WOF
           </button>
         </>
@@ -334,8 +347,11 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div>
-          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Start from</span>
+          <label htmlFor="wof-start-from" className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+            Start from
+          </label>
           <select
+            id="wof-start-from"
             className="field"
             value={pickValue}
             disabled={!clientOrphans.length && !clientPrevious.length}

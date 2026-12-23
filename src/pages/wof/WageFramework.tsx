@@ -147,14 +147,14 @@ export function WageFrameworkRow({ w }: { w: W.Wof }) {
                 <p className="text-[11.5px] text-ink-3 mt-1.5 max-w-[260px] ml-auto leading-snug">{block}</p>
               ) : null}
             </div>
-          ) : (
+          ) : ROLES.can('clients.view') ? (
             <Link
               to={`/clients/${w.clientId}?tab=rates`}
               className="btn btn-secondary btn-sm no-underline"
             >
               Add a wage framework
             </Link>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -163,9 +163,9 @@ export function WageFrameworkRow({ w }: { w: W.Wof }) {
           w={w}
           to={moving}
           onClose={() => setMoving(null)}
-          onDone={(msg) => {
+          onDone={(msg, tone = 'healthy') => {
             setMoving(null);
-            toast(msg, { tone: 'healthy' });
+            toast(msg, { tone });
           }}
         />
       ) : null}
@@ -182,7 +182,7 @@ function MoveFramework({
   w: W.Wof;
   to: WAGES.WageFrameworkId;
   onClose: () => void;
-  onDone: (msg: string) => void;
+  onDone: (msg: string, tone?: 'healthy' | 'critical') => void;
 }) {
   const from = W.wageFramework(w);
   const plan = W.wageFrameworkPreview(w, to);
@@ -207,11 +207,12 @@ function MoveFramework({
             className="btn btn-primary"
             onClick={() => {
               const r = W.setWageFramework(w, to);
-              if (!r.ok) return onDone(r.reason || 'That did not work.');
+              if (!r.ok) return onDone(r.reason || 'That did not work.', 'critical');
               onDone(
                 `${w.ref} is now on the ${target.label}${
                   r.moved ? ` — ${countLabel(r.moved, 'staff line')} re-priced, ${delta >= 0 ? '+' : '−'}${money(Math.abs(delta))}` : ''
                 }.`,
+                'healthy',
               );
             }}
           >

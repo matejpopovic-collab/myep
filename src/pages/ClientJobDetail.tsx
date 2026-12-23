@@ -21,8 +21,8 @@
       guessed URL yields "not found" rather than a leak.
    ========================================================================== */
 
-import { Fragment, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Fragment, useEffect, useState } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { Icon } from '@/components/Icon';
 import { Modal } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
@@ -42,7 +42,7 @@ import {
 } from '@/components/DayGrid';
 import * as DOC from '@/lib/quotedoc';
 import * as XERO from '@/lib/xero';
-import { useJobFilesVersion, usePortalVersion, useWofVersion } from '@/lib/useStore';
+import { useEventsVersion, useJobFilesVersion, usePortalVersion, useWofVersion } from '@/lib/useStore';
 import * as JF from '@/lib/jobfiles';
 import {
   QueryQuoteDialog, RequestCancellationDialog, RequestMoreDialog, SignQuoteDialog,
@@ -82,8 +82,23 @@ const TASK_ICON: Record<W.ClientTaskId, string> = {
 
 export default function ClientJobDetailPage() {
   const { id } = useParams();
+  const location = useLocation();
   useWofVersion();
   usePortalVersion();
+  useEventsVersion();
+
+  useEffect(() => {
+    const raw = location.hash.replace('#', '');
+    if (!raw) return;
+    const targetId =
+      raw === 'sign'
+        ? 'quote'
+        : raw === 'deposit' || raw === 'invoice'
+          ? 'payments'
+          : raw;
+    const el = document.getElementById(targetId);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [id, location.hash]);
 
   const [dialog, setDialog] = useState<Dialog>(null);
   const toast = useToast();
@@ -281,7 +296,9 @@ export default function ClientJobDetailPage() {
         </div>
 
         <div className="space-y-4">
-          <PaymentsCard w={w} onOpen={openBill} />
+          <div id="payments">
+            <PaymentsCard w={w} onOpen={openBill} />
+          </div>
           <AskMoreCard w={w} onAsk={(ask) => setDialog({ kind: 'requestMore', ask })} />
           <ContactCard />
         </div>

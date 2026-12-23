@@ -61,7 +61,7 @@ import * as ONDAY from '@/lib/onday';
 import * as PAYRATES from '@/lib/payrates';
 import * as NOTIFY from '@/lib/notifications';
 import * as ALLOC from '@/lib/allocation';
-import { useCheckInsVersion, useEventsVersion, usePortalVersion, useWofVersion } from '@/lib/useStore';
+import { useCheckInsVersion, useEventsVersion, usePortalVersion, useRolesVersion, useWofVersion } from '@/lib/useStore';
 
 /* ==========================================================================
    THE EVENT IN SCOPE
@@ -121,6 +121,7 @@ type Dialog =
 export default function EventDetailPage() {
   const { id } = useParams();
   useWofVersion();
+  useRolesVersion();
   // Every coverage number on this screen is derived from assignments, so the
   // page has to re-render on any mutation in the events store — including ones
   // made from another screen in the same session.
@@ -1651,7 +1652,7 @@ function AssignedStaffPanel({
               style={{ color: 'var(--danger)' }}
               onClick={() => onDialog({ kind: 'removeSelected', ids: [...selected] })}
             >
-              <Icon name="trash" decorative className="icon-sm" /> Remove from shift
+              <Icon name="trash" decorative className="icon-sm" /> Remove from role
             </button>
           </div>
         ) : null}
@@ -2749,12 +2750,14 @@ function CheckInsTab({ ev }: { ev: EpEvent }) {
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => {
-                            const r = CHECKINS.approve(c.id);
+                            const r = CHECKINS.approve(c.id, { by: ROLES.actingActor().by });
                             if (!r.ok) return;
                             toast(
-                              `${emp.name} approved — ${r.hours} hours at ${money(
-                                CHECKINS.payFor(c, r.hours, W.payFloorFor(c.eventId, c.actualIn || c.scheduledIn)),
-                              )} gross.`,
+                              ROLES.can('pay.view')
+                                ? `${emp.name} approved — ${r.hours} hours at ${money(
+                                    CHECKINS.payFor(c, r.hours, W.payFloorFor(c.eventId, c.actualIn || c.scheduledIn)),
+                                  )} gross.`
+                                : `${emp.name} approved — ${r.hours} hours.`,
                               {
                                 tone: 'healthy',
                                 action: { label: 'Undo', onSelect: () => CHECKINS.reopen(c.id) },
@@ -3396,12 +3399,12 @@ function AssignDialog({
               type="button"
               className={`px-2.5 py-1 rounded-md text-[12px] transition flex items-center gap-1.5 ${
                 onlyApplicants
-                  ? 'bg-blue-600 text-white font-semibold shadow-xs'
-                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium'
+                  ? 'bg-accent text-accent-on font-semibold shadow-xs'
+                  : 'bg-accent-soft text-accent hover:bg-surface-hover font-medium'
               }`}
               onClick={() => setOnlyApplicants(true)}
             >
-              <span className="w-2 h-2 rounded-full bg-blue-400" />
+              <span className="w-2 h-2 rounded-full bg-current opacity-80" />
               Applicants only ({applied.size})
             </button>
           </div>
@@ -3425,7 +3428,7 @@ function AssignDialog({
               key={r.emp.id}
               className={`flex items-center gap-3 px-3 py-2.5 cursor-pointer transition ${
                 r.applied
-                  ? 'bg-blue-50/80 hover:bg-blue-100/80 border-l-4 border-l-blue-500'
+                  ? 'bg-accent-soft hover:bg-surface-hover border-l-4 border-l-accent'
                   : 'hover:bg-surface-hover'
               } ${
                 i ? 'border-t border-surface-line-soft' : ''
@@ -4210,7 +4213,8 @@ function AdjustCheckInDialog({
   // The rate in force on the day of the shift, which a custom rate can move.
   const hourly = emp ? PAYRATES.rateOn(emp, actualIn || c.scheduledIn, W.payFloorFor(c.eventId, actualIn || c.scheduledIn)) : 0;
   const gross = Math.round(hourly * hours * 100) / 100;
-  const invalid = !!actualIn && !!actualOut && hours <= 0;
+  const invalid = !actualIn || !actualOut || hours <= 0;
+  const canSeePay = ROLES.can('pay.view');
 
   return (
     <Modal
@@ -4229,6 +4233,7 @@ function AdjustCheckInDialog({
               const r = CHECKINS.approve(c.id, {
                 actualIn: actualIn ? new Date(actualIn).toISOString() : null,
                 actualOut: actualOut ? new Date(actualOut).toISOString() : null,
+                by: ROLES.actingActor().by,
               });
               if (r.ok) onApproved(r.hours, gross);
             }}
@@ -4292,16 +4297,18 @@ function AdjustCheckInDialog({
         <div className="flex items-center justify-between">
           <span className="text-[13px] text-ink-2">Payable</span>
           <span className="text-[15px] font-bold text-ink tabular-nums">
-            {invalid ? '—' : `${hours} hrs · ${money(gross)} gross`}
+            {invalid ? '—' : canSeePay ? `${hours} hrs · ${money(gross)} gross` : `${hours} hrs`}
           </span>
         </div>
         {invalid ? (
-          <p className="text-[12px] text-status-critical mt-1">The out time must be after the in time.</p>
-        ) : (
+          <p className="text-[12px] text-status-critical mt-1">
+            {!actualIn || !actualOut ? 'Enter both in and out times.' : 'The out time must be after the in time.'}
+          </p>
+        ) : canSeePay ? (
           <p className="text-[12px] text-ink-3 mt-1">
             At {money(hourly)}/hr including uplift.
           </p>
-        )}
+        ) : null}
       </div>
     </Modal>
   );

@@ -540,7 +540,7 @@ export default function RatesTab({ c, onSaved }: { c: Client; onSaved: () => voi
             setClearing(null);
             if (!r.ok) return toast(r.reason || 'That did not work.', { tone: 'critical' });
             toast(
-              `${clearing.name} goes back to the ${card.label} card: ${money(was)} → ${money(now.effective)}.`,
+              `${clearing.name} goes back to the ${card.label} card: ${money(was, { currency: clearing.currency })} → ${money(now.effective, { currency: clearing.currency })}.`,
               { tone: 'neutral' },
             );
             onSaved();
@@ -548,8 +548,8 @@ export default function RatesTab({ c, onSaved }: { c: Client; onSaved: () => voi
           message={
             <>
               {c.name} would go back to the <strong>{card.label}</strong> card for this line —{' '}
-              {money(clearing.effective)} today,{' '}
-              {money(RATES.frameworkRate(clearing.chargeId, NOW, card.id, fw)?.charge ?? clearing.list * card.factor)} once
+              {money(clearing.effective, { currency: clearing.currency })} today,{' '}
+              {money(RATES.frameworkRate(clearing.chargeId, NOW, card.id, fw)?.charge ?? clearing.list * card.factor, { currency: clearing.currency })} once
               it does. Jobs
               already quoted keep the price they were quoted at.
             </>
@@ -627,7 +627,7 @@ function AgreePrice({
               const r = RATES.setClientPrice(client.id, chargeId, n, { note, framework: fw });
               if (r.ok)
                 onSaved(
-                  `${row.name} is ${money(n)} for ${client.name} — ${money(row.effective)} before.`,
+                  `${row.name} is ${money(n, { currency: row.currency })} for ${client.name} — ${money(row.effective, { currency: row.currency })} before.`,
                 );
             }}
           >
@@ -641,18 +641,18 @@ function AgreePrice({
           <span className="text-[13px] text-ink-2">
             Cost to EP{fw !== 'nlw' && row.kind === 'staff' ? ` at the ${fwMeta.short}` : ''}
           </span>
-          <span className="text-[13px] tabular-nums text-ink-2">{money(row.cost)} per {row.unit}</span>
+          <span className="text-[13px] tabular-nums text-ink-2">{money(row.cost, { currency: row.currency })} per {row.unit}</span>
         </div>
         <div className="flex items-baseline justify-between gap-3 py-0.5">
           <span className="text-[13px] text-ink-2">Published rate</span>
-          <span className="text-[13px] tabular-nums text-ink-2">{money(row.list)} per {row.unit}</span>
+          <span className="text-[13px] tabular-nums text-ink-2">{money(row.list, { currency: row.currency })} per {row.unit}</span>
         </div>
         <div className="flex items-baseline justify-between gap-3 py-0.5">
           <span className="text-[13px] text-ink-2">
             {card.label} card{fw !== 'nlw' && row.kind === 'staff' ? `, ${fwMeta.short}` : ''}
           </span>
           <span className="text-[13px] tabular-nums text-ink-2">
-            {money(onCard)} per {row.unit}
+            {money(onCard, { currency: row.currency })} per {row.unit}
           </span>
         </div>
       </div>
@@ -692,9 +692,9 @@ function AgreePrice({
           to save, in the sentence the operator would have to say out loud. */}
       {!blocker && wild ? (
         <p className="text-[12px] mt-1.5 leading-relaxed" style={{ color: TONE_HEX.atRisk }}>
-          That is {wild} the published rate. Saved as {money(n)} <strong>per {row.unit}</strong> — a{' '}
+          That is {wild} the published rate. Saved as {money(n, { currency: row.currency })} <strong>per {row.unit}</strong> — a{' '}
           {row.unit === 'hour' ? '10-hour shift' : row.unit === 'day' ? '5-day job' : 'run of 10'} of these
-          would bill {money(n * (row.unit === 'each' ? 10 : row.unit === 'day' ? 5 : 10))}. Change it if you
+          would bill {money(n * (row.unit === 'each' ? 10 : row.unit === 'day' ? 5 : 10), { currency: row.currency })}. Change it if you
           meant a price for the whole job.
         </p>
       ) : null}

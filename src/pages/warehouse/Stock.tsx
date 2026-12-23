@@ -18,7 +18,7 @@
 
 import { useMemo, useState } from 'react';
 import { DataTable, type Column } from '@/components/DataTable';
-import { Modal } from '@/components/Modal';
+import { ConfirmDestructive, Modal } from '@/components/Modal';
 import { Icon } from '@/components/Icon';
 import { EmptyState, PageHeader, Pill, Provenance, Section } from '@/components/primitives';
 import { useToast } from '@/components/Toast';
@@ -27,7 +27,7 @@ import { addDays, countLabel, fmtDate } from '@/lib/format';
 import { NOW, charge as chargeById } from '@/data/db';
 import * as HOP from '@/lib/hop';
 import * as ROLES from '@/lib/roles';
-import { useStockVersion, useWofVersion } from '@/lib/useStore';
+import { useRolesVersion, useStockVersion, useWofVersion } from '@/lib/useStore';
 
 /* ------------------------------------------------------------------ strip -- */
 
@@ -255,13 +255,15 @@ const EMPTY_SPEC: HOP.NewStockItem = {
 };
 
 export default function StockPage() {
-  useStockVersion();
-  useWofVersion(); // a job reaching Order changes every number on this screen
+  const stockVer = useStockVersion();
+  const wofVer = useWofVersion(); // a job reaching Order changes every number on this screen
+  useRolesVersion();
   const toast = useToast();
   const [editing, setEditing] = useState<Row | null>(null);
+  const [retiring, setRetiring] = useState<Row | null>(null);
   const [adding, setAdding] = useState(false);
 
-  const rows = useMemo(buildRows, [HOP.getVersion()]);
+  const rows = useMemo(buildRows, [stockVer, wofVer]);
   const short = rows.filter((r) => r.short.length);
   const unmanaged = HOP.kitCharges().filter((c) => !HOP.isManaged(c.id));
   const g = ROLES.gate('kit.stock');
@@ -358,12 +360,14 @@ export default function StockPage() {
                 ? 'Offer it on new quotes again'
                 : 'Stop offering it on new quotes. Nothing historic changes.')}
               onClick={() => {
-                const res = HOP.retireStockItem(r.item.chargeId, !r.retired);
+                if (!r.retired) {
+                  setRetiring(r);
+                  return;
+                }
+                const res = HOP.retireStockItem(r.item.chargeId, false);
                 toast(
                   res.ok
-                    ? r.retired
-                      ? `${r.name} is back on the rate card.`
-                      : `${r.name} retired — off new quotes, unchanged on every job that used it.`
+                    ? `${r.name} is back on the rate card.`
                     : res.reason || 'Not changed.',
                   { tone: res.ok ? 'info' : 'atRisk' },
                 );
@@ -452,6 +456,23 @@ export default function StockPage() {
 
       {editing ? <EditDialog row={editing} onClose={() => setEditing(null)} /> : null}
       {adding ? <NewItemDialog onClose={() => setAdding(false)} /> : null}
+      {retiring ? (
+        <ConfirmDestructive
+          title={`Retire ${retiring.name}?`}
+          confirmLabel="Retire item"
+          message="This removes the item from new quotes. Stock counts and historic jobs using it are not deleted, and you can un-retire it later."
+          onClose={() => setRetiring(null)}
+          onConfirm={() => {
+            const res = HOP.retireStockItem(retiring.item.chargeId, true);
+            toast(
+              res.ok
+                ? `${retiring.name} retired — off new quotes, unchanged on every job that used it.`
+                : res.reason || 'Not changed.',
+              { tone: res.ok ? 'info' : 'atRisk' },
+            );
+          }}
+        />
+      ) : null}
     </>
   );
 }

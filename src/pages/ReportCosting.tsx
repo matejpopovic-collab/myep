@@ -29,7 +29,7 @@ import { fmtDate, money, round2 } from '@/lib/format';
 import { NOW, client as clientById } from '@/data/db';
 import type { Tone } from '@/data/types';
 import * as W from '@/lib/wof';
-import { useWofs } from '@/lib/useStore';
+import { useCheckInsVersion, usePayRatesVersion, useWofs } from '@/lib/useStore';
 
 type Scope = 'delivered' | 'all';
 
@@ -76,6 +76,8 @@ const marginTone = (p: number): Tone => (p >= 30 ? 'healthy' : p >= 15 ? 'atRisk
 export default function ReportCosting() {
   const toast = useToast();
   const wofs = useWofs();
+  useCheckInsVersion();
+  usePayRatesVersion();
 
   const [scope, setScope] = useState<Scope>(() => {
     try {

@@ -30,8 +30,9 @@ import * as NOTIFY from '@/lib/notifications';
 export function SignQuoteDialog({ w, onClose }: { w: W.Wof; onClose: () => void }) {
   const toast = useToast();
   const client = PORTAL.actingClient();
-  const [name, setName] = useState(client.contact || '');
-  const [role, setRole] = useState(client.contactRole || '');
+  const portalUser = PORTAL.actingPortalUser();
+  const [name, setName] = useState(portalUser?.name || client.contact || '');
+  const [role, setRole] = useState(portalUser ? '' : client.contactRole || '');
   const [accepted, setAccepted] = useState(false);
 
   const value = W.quoteValue(w);

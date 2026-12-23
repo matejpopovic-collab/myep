@@ -346,7 +346,14 @@ export function AddLineDialog({
         : slot.window
           ? W.spanBlock(w, ch.id, W.patternHours(slot.window))
           : null;
-  const block = isStaff ? staffBlock : overrun || stockBlock;
+  const nonStaffBlock = !isStaff
+    ? (Number.isNaN(q) || q <= 0
+        ? 'Quantity must be greater than 0.'
+        : Number.isNaN(u) || u <= 0
+          ? 'Units must be greater than 0.'
+          : null)
+    : null;
+  const block = isStaff ? staffBlock : nonStaffBlock || overrun || stockBlock;
 
   return (
     <Modal
@@ -692,7 +699,7 @@ export function EventInfoDialog({ w, onClose }: { w: W.Wof; onClose: () => void 
     if (followed) changed.push(followed);
     if (changed.length) {
       w.history.push({
-        at: new Date(NOW).toISOString(), by: 'm-jake', stage: w.stage,
+        at: new Date(NOW).toISOString(), by: ROLES.actingActor().by, stage: w.stage,
         note: `Event info edited: ${changed.join(', ')}`,
       });
     }
@@ -1175,6 +1182,11 @@ export function DepositDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
   const dep = W.deposit(w);
   const [amount, setAmount] = useState(String(dep.due));
   const [ref, setRef] = useState('');
+  const amtNum = Number(amount);
+  const amtError =
+    amount.trim() === '' || Number.isNaN(amtNum) || amtNum <= 0
+      ? 'Enter a deposit amount greater than 0.'
+      : null;
 
   return (
     <Modal
@@ -1188,8 +1200,11 @@ export function DepositDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
           <button
             type="button"
             className="btn btn-primary"
+            disabled={!!amtError}
+            title={amtError || undefined}
             onClick={() => {
-              W.recordDeposit(w, { amount: Number(amount), ref: ref.trim() || 'Manual entry' });
+              if (amtError) return;
+              W.recordDeposit(w, { amount: amtNum, ref: ref.trim() || 'Manual entry' });
               onClose();
               toast('Deposit recorded.', { tone: 'healthy' });
             }}
@@ -1209,10 +1224,12 @@ export function DepositDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
           <input
             className="field"
             type="number"
+            min="0.01"
             step="0.01"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
           />
+          {amtError ? <span className="block text-[11.5px] text-status-critical mt-1">{amtError}</span> : null}
         </label>
         <label className="block">
           <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Reference</span>
@@ -1293,6 +1310,7 @@ export function StaffingEventDialog({ w, onClose }: { w: W.Wof; onClose: () => v
           <div className="flex items-start gap-2.5">
             <input
               type="radio"
+              name="staffing-event-mode"
               className="mt-1"
               checked={mode === 'seed'}
               disabled={!canSeed}
@@ -1318,6 +1336,7 @@ export function StaffingEventDialog({ w, onClose }: { w: W.Wof; onClose: () => v
           <div className="flex items-start gap-2.5">
             <input
               type="radio"
+              name="staffing-event-mode"
               className="mt-1"
               checked={mode === 'adopt'}
               disabled={!canAdopt}

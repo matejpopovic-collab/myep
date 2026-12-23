@@ -37,7 +37,7 @@ import * as W from '@/lib/wof';
 import * as RATES from '@/lib/rates';
 import * as ROLES from '@/lib/roles';
 import * as CHARGES_LIB from '@/lib/charges';
-import { useChargesVersion, useRatesVersion, useWofs } from '@/lib/useStore';
+import { useChargesVersion, useRatesVersion, useRolesVersion, useWofs } from '@/lib/useStore';
 import * as SHELVES from '@/lib/shelves';
 import { DeptChips } from '@/components/DeptChips';
 import { RateCardsDialog } from '@/components/RateCardsDialog';
@@ -55,7 +55,7 @@ const CLIENT_COUNT = (cardId: string) => RATES.accountsOnCard(cardId);
 
 const markupTone = (m: number): Tone => (m >= 45 ? 'healthy' : m >= 30 ? 'atRisk' : 'critical');
 const markupOf = (c: { cost: number; charge: number }) =>
-  c.cost ? Math.round(((c.charge - c.cost) / c.charge) * 100) : 0;
+  c.cost && c.charge > 0 ? Math.round(((c.charge - c.cost) / c.charge) * 100) : 0;
 
 export default function ChargesPage() {
   const toast = useToast();
@@ -73,6 +73,7 @@ export default function ChargesPage() {
   const [adding, setAdding] = useState(false);
   const [editingCards, setEditingCards] = useState(false);
   useRatesVersion();
+  useRolesVersion();
   const [, force] = useState(0);
 
   // A line added, corrected or retired anywhere — including on the stock
@@ -132,7 +133,7 @@ export default function ChargesPage() {
           <div className="text-[11.5px] text-ink-3">
             <span className="font-semibold" style={{ color: hue(KIND_HUE[c.kind]).fg }}>{KIND_LABEL[c.kind]}</span>
             {c.role ? ` · fills the ${c.role} role` : ''}
-            {c.hireHopCode ? ` · Hire Hop ${c.hireHopCode}` : ''}
+            {c.hireHopCode ? ` · EP HOP ${c.hireHopCode}` : ''}
             {CHARGES_LIB.isEdited(c.id) ? ' · corrected' : ''}
           </div>
         </>
@@ -163,7 +164,7 @@ export default function ChargesPage() {
       },
     },
     {
-      key: 'markup', label: 'Markup', align: 'right', nowrap: true,
+      key: 'markup', label: 'Margin', align: 'right', nowrap: true,
       cell: (c) => {
         const m = markupOf({ cost: c.cost, charge: onCard(c, card).charge });
         return (
@@ -635,17 +636,29 @@ function EditRate({
 }) {
   const [cost, setCost] = useState(String(charge.cost));
   const [chargeOut, setChargeOut] = useState(String(charge.charge));
-  const [from, setFrom] = useState('2026-08-03');
+  const [from, setFrom] = useState(() => NOW.toISOString().slice(0, 10));
 
-  const m = markupOf({ cost: Number(cost), charge: Number(chargeOut) });
+  const costN = Number(cost);
+  const chargeN = Number(chargeOut);
+  const validationError =
+    cost.trim() === '' || Number.isNaN(costN) || costN < 0
+      ? 'Cost price must be 0 or greater.'
+      : chargeOut.trim() === '' || Number.isNaN(chargeN) || chargeN <= 0
+        ? 'Charge-out price must be greater than 0.'
+        : !from
+          ? 'Choose an effective date.'
+          : null;
+
+  const m = markupOf({ cost: costN, charge: chargeN });
   const was = markupOf(charge);
 
   const publish = () => {
+    if (validationError) return;
     charge.history = [
       { effectiveFrom: charge.effectiveFrom, cost: charge.cost, charge: charge.charge, tiers: charge.tiers },
     ].concat(charge.history || []);
-    charge.cost = Number(cost);
-    charge.charge = Number(chargeOut);
+    charge.cost = costN;
+    charge.charge = chargeN;
     charge.effectiveFrom = from;
     onPublish(charge);
   };
@@ -660,7 +673,7 @@ function EditRate({
           <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={publish}>
+          <button type="button" className="btn btn-primary" disabled={!!validationError} title={validationError || undefined} onClick={publish}>
             Publish new version
           </button>
         </>
@@ -671,6 +684,9 @@ function EditRate({
         Existing quotes keep the rate they were priced on. Only quotes priced after the effective date pick
         this up.
       </p>
+      {validationError ? (
+        <p role="alert" className="text-[12.5px] text-status-critical mb-3">{validationError}</p>
+      ) : null}
       <div className="grid grid-cols-2 gap-3 mb-3">
         <label className="block">
           <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Cost price</span>
@@ -924,7 +940,7 @@ export function NewChargeDialog({
           <p className="text-[13px] text-ink-2 leading-relaxed mb-4">
             This adds a line to the published table, effective from today, with{' '}
             <strong className="text-ink">no history</strong> — it has never been priced differently and
-            inventing an earlier version would put a rate on the record that was never charged. Both rate
+            inventing an earlier version would put a rate on the record that was never charged. All rate
             cards follow from the published figure, so there is nothing else to set.
           </p>
 
@@ -1120,7 +1136,7 @@ export function EditDetails({
         </label>
         {charge.kind === 'kit' ? (
           <label className="block">
-            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Hire Hop code</span>
+            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">EP HOP code</span>
             <input
               className="field"
               placeholder="None"
@@ -1139,6 +1155,10 @@ export function EditDetails({
           Moving the role moves what a shift for it is priced from, on the next quote. Shifts already priced
           keep their rate.
         </p>
+      ) : null}
+
+      {blocker && dirty ? (
+        <p role="alert" className="text-[12.5px] text-status-critical mt-3">{blocker}</p>
       ) : null}
 
       {uses.length ? (

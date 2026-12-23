@@ -23,13 +23,15 @@ import { fmtDate } from '@/lib/format';
 import { DOCUMENT_TYPES, JOB_TYPES, docType, jobType } from '@/data/db';
 import * as W from '@/lib/wof';
 import * as JT from '@/lib/jobtypes';
-import { useWofs, useJobTypesVersion } from '@/lib/useStore';
+import * as ROLES from '@/lib/roles';
+import { useWofs, useJobTypesVersion, useRolesVersion } from '@/lib/useStore';
 
 export default function JobTypesPage() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const wofs = useWofs();
   useJobTypesVersion();
+  useRolesVersion();
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -38,7 +40,7 @@ export default function JobTypesPage() {
   const blocker = JT.deleteBlocker(jt.id);
 
   const usingIt = wofs.filter((w) => w.jobTypeId === jt.id);
-  const live = usingIt.filter((w) => w.stage !== 'complete');
+  const live = usingIt.filter((w) => !W.isTerminal(w.stage));
 
   const toggleDoc = (id: string, on: boolean) => {
     JT.setDocIncluded(jt.id, id, on);
@@ -51,13 +53,19 @@ export default function JobTypesPage() {
   return (
     <>
       <PageHeader
-        crumbs={[{ label: 'Document checklist', to: '/documents' }, { label: 'Configuration' }]}
+        crumbs={
+          ROLES.can('docs.view')
+            ? [{ label: 'Document checklist', to: '/documents' }, { label: 'Configuration' }]
+            : [{ label: 'Document checklist' }, { label: 'Configuration' }]
+        }
         title="Checklist configuration"
         subtitle="Which documents each job type requires, who is responsible, and how far ahead of the event they are due. Editable by OPS without a developer."
         actions={
-          <Link className="btn btn-secondary" to="/documents/standard">
-            <Icon name="fileText" decorative /> Standard documents
-          </Link>
+          ROLES.can('docs.view') ? (
+            <Link className="btn btn-secondary" to="/documents/standard">
+              <Icon name="fileText" decorative /> Standard documents
+            </Link>
+          ) : undefined
         }
       />
 
@@ -225,10 +233,9 @@ export default function JobTypesPage() {
               Blocking policy
             </div>
             <p className="text-[13px] text-ink-2 leading-relaxed mb-3">
-              The briefing leaves this open: "Outstanding documents should flag or block job progression —
-              the exact policy to be confirmed with OPS managers." The prototype currently{' '}
-              <strong className="text-ink">warns and records an override</strong>, which is the safe default
-              to demonstrate before the decision is made.
+              Outstanding mandatory documents currently{' '}
+              <strong className="text-ink">warn and record an override</strong> when moving a job forward.
+              Hard-blocking is awaiting confirmation from operations leadership.
             </p>
             <div className="flex flex-wrap gap-2">
               <button
@@ -245,7 +252,7 @@ export default function JobTypesPage() {
                 aria-pressed={false}
                 onClick={() =>
                   toast(
-                    'Hard-blocking is built but switched off pending the OPS decision. Flip DOC_POLICY to "block" to enable it.',
+                    'Hard-blocking is currently switched off pending the operations policy decision.',
                     { tone: 'info' },
                   )
                 }

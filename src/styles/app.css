@@ -364,6 +364,35 @@
   .app-shell[data-nav='collapsed'] .nav-item {
     justify-content: center;
   }
+  .nav-dot {
+    display: none;
+    position: absolute;
+    top: 6px;
+    right: 12px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--tone-critical);
+    box-shadow: 0 0 0 2px var(--surface);
+  }
+  .app-shell[data-nav='collapsed'] .nav-dot {
+    display: block;
+  }
+  @media (max-width: 720px) {
+    .app-shell[data-nav='expanded'] .sidebar {
+      position: fixed;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      z-index: 60;
+    }
+    .app-shell[data-nav='collapsed'] .sidebar {
+      width: 56px;
+    }
+    .app-shell[data-nav='collapsed'] .nav-dot {
+      right: 8px;
+    }
+  }
 
   .main-col {
     flex: 1 1 auto;
@@ -536,16 +565,16 @@
     padding-left: 10px;
     padding-right: 10px;
   }
-  .tbl tbody tr:hover {
-    background: var(--surface-raised);
-  }
   .tbl tbody tr:nth-child(even of :not(.group-row)) {
     background: rgba(21, 32, 58, 0.016);
   }
   .theme-dark .tbl tbody tr:nth-child(even of :not(.group-row)) {
     background: rgba(255, 255, 255, 0.012);
   }
-  .tbl tbody tr.is-selected {
+  .tbl tbody tr:not(.group-row):hover {
+    background: var(--surface-raised);
+  }
+  .tbl tbody tr:not(.group-row).is-selected {
     background: var(--accent-soft);
   }
   .tbl tbody tr.group-row td {
@@ -735,11 +764,15 @@
     box-shadow: 0 0 0 3px var(--accent-ring);
   }
   select.field {
+    -webkit-appearance: none;
     appearance: none;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23616C87' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 9px center;
     padding-right: 30px;
+  }
+  select.field::picker-icon {
+    display: none;
   }
   .theme-dark select.field {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23A8B0C4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -1088,6 +1121,8 @@
   /* --- Segmented control ------------------------------------------------ */
   .segmented {
     display: inline-flex;
+    max-width: 100%;
+    overflow-x: auto;
     background: var(--surface-high);
     border: 1px solid var(--surface-line);
     border-radius: 9px;
@@ -1196,7 +1231,7 @@
   /* --- Sticky sub-nav on Event Detail and WOF Detail --------------------- */
   .sticky-sub {
     position: sticky;
-    top: 0;
+    top: var(--topbar-h);
     z-index: 30;
     background: var(--canvas-blur);
     backdrop-filter: blur(8px);

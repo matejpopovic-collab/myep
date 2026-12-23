@@ -81,6 +81,7 @@ export default function TeamPage() {
   const [editingRole, setEditingRole] = useState<ROLES.RoleId | null>(null);
   const [creatingRole, setCreatingRole] = useState(false);
   const [removing, setRemoving] = useState<ROLES.Member | null>(null);
+  const [suspending, setSuspending] = useState<ROLES.Member | null>(null);
 
   const canManage = ROLES.can('team.manage');
   const me = ROLES.acting();
@@ -169,7 +170,10 @@ export default function TeamPage() {
             icon: m.status === 'suspended' ? 'check' : 'ban',
             disabled: !canManage || isMe,
             hint: isMe ? 'You cannot suspend your own account' : undefined,
-            onSelect: () => setStatus(m, m.status === 'suspended' ? 'active' : 'suspended'),
+            onSelect: () => {
+              if (m.status === 'suspended') setStatus(m, 'active');
+              else setSuspending(m);
+            },
           },
       {
         label: 'Remove from EP Team',
@@ -273,7 +277,7 @@ export default function TeamPage() {
     <>
       <PageHeader
         title="Team & roles"
-        crumbs={[{ label: 'Account settings' }, { label: 'Team & roles' }]}
+        crumbs={[{ label: 'Account settings', to: '/settings/account' }, { label: 'Team & roles' }]}
         subtitle={
           <>
             Everyone with access to the EP Team console, and what their role lets them touch. A role
@@ -388,6 +392,16 @@ export default function TeamPage() {
         <CreateRoleDialog
           onClose={() => setCreatingRole(false)}
           onCreated={(id) => setEditingRole(id)}
+        />
+      ) : null}
+
+      {suspending ? (
+        <ConfirmDestructive
+          title={`Suspend ${suspending.name}?`}
+          confirmLabel="Suspend access"
+          message={`${suspending.name} will lose access to the console immediately, while staying on the list so access can be restored later.`}
+          onClose={() => setSuspending(null)}
+          onConfirm={() => setStatus(suspending, 'suspended')}
         />
       ) : null}
 

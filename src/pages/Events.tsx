@@ -64,7 +64,7 @@ const read = (k: string, fallback: string) => {
 export default function EventsPage() {
   const toast = useToast();
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   // Coverage is derived from assignments, so anything that touches an
   // assignment anywhere in the product changes the numbers on this page.
   useEventsVersion();
@@ -139,10 +139,19 @@ export default function EventsPage() {
   const needingStaff = EVENTS.filter((ev) => inWindow(ev) && eventCoverage(ev).gap > 0).length;
 
   const activeFilters: { k: string; label: string }[] = [];
+  if (clientFilter) {
+    const cf = clientById(clientFilter);
+    activeFilters.push({ k: 'client', label: `Client: ${cf ? cf.name : clientFilter}` });
+  }
   if (needsStaff) activeFilters.push({ k: 'needsStaff', label: 'Needs staff' });
   if (query) activeFilters.push({ k: 'query', label: `“${query}”` });
 
   const clearFilter = (k: string) => {
+    if (k === 'all' || k === 'client') {
+      const next = new URLSearchParams(params);
+      next.delete('client');
+      setParams(next, { replace: true });
+    }
     if (k === 'all' || k === 'needsStaff') setNeedsStaff(false);
     if (k === 'all' || k === 'query') setQuery('');
   };
@@ -734,7 +743,7 @@ function DeleteEvent({ ev, onClose, onConfirm }: { ev: EpEvent; onClose: () => v
               shift is cancelled.{' '}
             </>
           ) : null}
-          This cannot be undone.
+          You can undo this immediately from the notification banner.
         </>
       }
     />

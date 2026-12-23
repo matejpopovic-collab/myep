@@ -103,7 +103,7 @@ export default function WofsPage() {
             <Link className="btn btn-secondary" to="/settings/account">
               <Icon name="refresh" decorative /> Reset demo data
             </Link>
-            <button type="button" className="btn btn-primary" onClick={() => setRaising(true)}>
+            <button type="button" className="btn btn-primary" {...ROLES.gate('wof.edit')} onClick={() => setRaising(true)}>
               <Icon name="plus" decorative /> Raise WOF
             </button>
           </>
@@ -122,8 +122,8 @@ export default function WofsPage() {
           value={money(confirmedValue, { compact: true })}
           sub={`${confirmedJobs.length} jobs confirmed and in delivery`}
           tone="healthy"
-          to="/reports/cashflow"
-          hint="Opens the cash flow forecast"
+          to={ROLES.can('report.cashflow') ? '/reports/cashflow' : undefined}
+          hint={ROLES.can('report.cashflow') ? 'Opens the cash flow forecast' : undefined}
         />
         <Kpi
           label="Need attention"
@@ -139,8 +139,8 @@ export default function WofsPage() {
           value={String(W.calendarRows().filter((r) => !r.wof).length)}
           sub="Known events on the calendar with no paperwork raised"
           tone="atRisk"
-          to="/calendar"
-          hint="Opens the event calendar"
+          to={ROLES.can('calendar.view') ? '/calendar' : undefined}
+          hint={ROLES.can('calendar.view') ? 'Opens the event calendar' : undefined}
         />
       </div>
 

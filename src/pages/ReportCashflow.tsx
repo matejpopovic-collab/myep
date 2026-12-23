@@ -342,7 +342,7 @@ function MonthChart({ rows }: { rows: Row[] }) {
         </div>
       </div>
       <div
-        className="flex items-end gap-3 h-44"
+        className="flex items-stretch gap-3 h-44"
         role="img"
         aria-label="Bar chart of expected against received income by month"
       >
@@ -351,26 +351,32 @@ function MonthChart({ rows }: { rows: Row[] }) {
           const recH = m.expected ? (m.received / m.expected) * 100 : 0;
           const ovH = m.expected ? (m.overdue / m.expected) * 100 : 0;
           return (
-            <div key={m.key} className="flex-1 flex flex-col items-center gap-1.5 min-w-0">
-              <div className="text-[11px] tabular-nums text-ink-2 whitespace-nowrap">
+            <div key={m.key} className="flex-1 flex flex-col items-center gap-1.5 min-w-0 h-full">
+              <div className="text-[11px] tabular-nums text-ink-2 whitespace-nowrap flex-none">
                 {money(m.expected, { compact: true })}
               </div>
-              <div
-                className="w-full rounded-t-md relative tip"
-                tabIndex={0}
-                style={{ height: `${Math.max(h, 2)}%`, background: TONE_BG.info, minHeight: 4 }}
-                data-tip={`${m.label}: ${money(m.expected, { pence: false })} expected, ${money(m.received, { pence: false })} received`}
-              >
+              <div className="flex-1 w-full flex items-end min-h-0">
                 <div
-                  className="absolute bottom-0 left-0 right-0 rounded-t-md"
-                  style={{ height: `${recH}%`, background: TONE_HEX.healthy }}
-                />
-                <div
-                  className="absolute bottom-0 left-0 right-0"
-                  style={{ height: `${ovH}%`, background: TONE_HEX.critical, opacity: 0.85 }}
-                />
+                  className="w-full rounded-t-md relative tip"
+                  tabIndex={0}
+                  style={{ height: `${Math.max(h, 3)}%`, background: TONE_BG.info, minHeight: 4 }}
+                  data-tip={`${m.label}: ${money(m.expected, { pence: false })} expected, ${money(m.received, { pence: false })} received${m.overdue ? `, ${money(m.overdue, { pence: false })} overdue` : ''}`}
+                >
+                  <div className="absolute inset-0 rounded-t-md overflow-hidden">
+                    <div
+                      className="absolute bottom-0 left-0 right-0"
+                      style={{ height: `${recH}%`, background: TONE_HEX.healthy }}
+                    />
+                    {ovH > 0 ? (
+                      <div
+                        className="absolute left-0 right-0"
+                        style={{ bottom: `${recH}%`, height: `${Math.min(ovH, 100 - recH)}%`, background: TONE_HEX.critical, opacity: 0.9 }}
+                      />
+                    ) : null}
+                  </div>
+                </div>
               </div>
-              <div className="text-[11px] text-ink-3 whitespace-nowrap">{m.label}</div>
+              <div className="text-[11px] text-ink-3 whitespace-nowrap flex-none">{m.label}</div>
             </div>
           );
         })}

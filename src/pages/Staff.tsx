@@ -248,7 +248,7 @@ export default function StaffPage() {
             id="status"
             label="Status"
             value={status}
-            onChange={setStatus}
+            onChange={(v) => { setStatus(v); setPage(1); }}
             options={[
               ['all', 'Any status'],
               ['verified', 'Verified'],
@@ -256,19 +256,19 @@ export default function StaffPage() {
               ['pending', 'Pending'],
             ]}
           />
-          <Select id="office" label="Office" value={office} onChange={setOffice} options={OFFICES.map((o) => [o, o])} />
+          <Select id="office" label="Office" value={office} onChange={(v) => { setOffice(v); setPage(1); }} options={OFFICES.map((o) => [o, o])} />
           <Select
             id="department"
             label="Department"
             value={department}
-            onChange={setDepartment}
+            onChange={(v) => { setDepartment(v); setPage(1); }}
             options={[['all', 'Any department'], ...DEPARTMENTS.map((d) => [d, d] as [string, string])]}
           />
           <Select
             id="strikes"
             label="Strikes"
             value={strikes}
-            onChange={setStrikes}
+            onChange={(v) => { setStrikes(v); setPage(1); }}
             options={[
               ['all', 'Any'],
               ['0', 'None'],
@@ -280,7 +280,7 @@ export default function StaffPage() {
             id="band"
             label="Rating band"
             value={band}
-            onChange={setBand}
+            onChange={(v) => { setBand(v); setPage(1); }}
             options={[
               ['all', 'Any band'],
               ...RATING.BANDS.map((b) => [b.id, b.label] as [string, string]),
@@ -501,6 +501,8 @@ export default function StaffPage() {
             ...(office !== 'All Offices' ? [office] : []),
             ...(department !== 'all' ? [department] : []),
             ...(strikes !== 'all' ? [`${strikes} strikes`] : []),
+            ...(band !== 'all' ? [band === 'new' ? 'New — no record yet' : RATING.BANDS.find((b) => b.id === band)?.label || band] : []),
+            ...(workedSince ? [`Worked since ${workedSince}`] : []),
             ...[...tags].map((t) => tagById(t)?.label || t),
             ...(q ? [`“${q}”`] : []),
           ]}

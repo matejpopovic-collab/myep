@@ -25,11 +25,11 @@ import { Modal } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
 import { TONE_HEX } from '@/lib/status';
 import { fmtDate, money, round2 } from '@/lib/format';
-import { employee as employeeById } from '@/data/db';
+import { NOW, employee as employeeById } from '@/data/db';
 import type { Tone } from '@/data/types';
 import * as W from '@/lib/wof';
 import * as ROLES from '@/lib/roles';
-import { useWofVersion } from '@/lib/useStore';
+import { useCheckInsVersion, usePayRatesVersion, useRolesVersion, useWofVersion } from '@/lib/useStore';
 
 interface Period {
   id: string;
@@ -38,13 +38,40 @@ interface Period {
   to: string;
 }
 
-const PERIODS: Period[] = [
-  { id: 'p-jul-4', label: 'Week ending Sun 2 Aug', from: '2026-07-27', to: '2026-08-02' },
-  { id: 'p-jul-3', label: 'Week ending Sun 26 Jul', from: '2026-07-20', to: '2026-07-26' },
-  { id: 'p-jul', label: 'July 2026 (month)', from: '2026-07-01', to: '2026-07-31' },
-  { id: 'p-jun', label: 'June 2026 (month)', from: '2026-06-01', to: '2026-06-30' },
-  { id: 'p-all', label: 'Everything to date', from: '2020-01-01', to: '2030-12-31' },
-];
+const isoDate = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+function buildPeriods(): Period[] {
+  const dow = (NOW.getDay() + 6) % 7; // Monday = 0
+  const monThis = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - dow);
+  const sunThis = new Date(monThis.getFullYear(), monThis.getMonth(), monThis.getDate() + 6);
+  const monPrev = new Date(monThis.getFullYear(), monThis.getMonth(), monThis.getDate() - 7);
+  const sunPrev = new Date(monThis.getFullYear(), monThis.getMonth(), monThis.getDate() - 1);
+
+  const curMonthStart = new Date(NOW.getFullYear(), NOW.getMonth(), 1);
+  const curMonthEnd = new Date(NOW.getFullYear(), NOW.getMonth() + 1, 0);
+  const prevMonthStart = new Date(NOW.getFullYear(), NOW.getMonth() - 1, 1);
+  const prevMonthEnd = new Date(NOW.getFullYear(), NOW.getMonth(), 0);
+
+  const monthName = (d: Date) =>
+    d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  const weekEnd = (d: Date) =>
+    d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+
+  return [
+    { id: 'p-wk-cur', label: `Week ending ${weekEnd(sunThis)}`, from: isoDate(monThis), to: isoDate(sunThis) },
+    { id: 'p-wk-prev', label: `Week ending ${weekEnd(sunPrev)}`, from: isoDate(monPrev), to: isoDate(sunPrev) },
+    { id: 'p-mo-cur', label: `${monthName(curMonthStart)} (month)`, from: isoDate(curMonthStart), to: isoDate(curMonthEnd) },
+    { id: 'p-mo-prev', label: `${monthName(prevMonthStart)} (month)`, from: isoDate(prevMonthStart), to: isoDate(prevMonthEnd) },
+    { id: 'p-all', label: 'Everything to date', from: '2020-01-01', to: '2035-12-31' },
+  ];
+}
+
+const PERIODS: Period[] = buildPeriods();
 
 type Group = 'person' | 'job' | 'line';
 type Line = W.Timesheet & { wof: W.Wof };
@@ -67,8 +94,14 @@ const write = (k: string, v: string) => {
 export default function ReportPayroll() {
   const toast = useToast();
   useWofVersion();
+  useCheckInsVersion();
+  usePayRatesVersion();
+  useRolesVersion();
 
-  const [periodId, setPeriodId] = useState(() => read('eprosta.pr.period', 'p-jul'));
+  const [periodId, setPeriodId] = useState(() => {
+    const saved = read('eprosta.pr.period', 'p-mo-cur');
+    return PERIODS.some((p) => p.id === saved) ? saved : 'p-mo-cur';
+  });
   const [group, setGroup] = useState<Group>(() => read('eprosta.pr.group', 'person') as Group);
   const [type, setType] = useState('all');
   const [query, setQuery] = useState('');
@@ -293,6 +326,7 @@ interface PersonRow {
   name: string;
   employmentType: string;
   payRate: number;
+  rates: Set<number>;
   hours: number;
   gross: number;
   shifts: number;
@@ -301,19 +335,21 @@ interface PersonRow {
 }
 
 function ByPerson({ rows, sort, onSort }: { rows: Line[]; sort: SortState; onSort: (k: string) => void }) {
+  const canSeePay = ROLES.can('pay.view');
   const map = new Map<string, PersonRow>();
   rows.forEach((t) => {
     const e =
       map.get(t.employeeId) ||
       {
         employeeId: t.employeeId, name: t.employeeName, employmentType: t.employmentType,
-        payRate: t.payRate, hours: 0, gross: 0, shifts: 0, jobs: new Set<string>(), roles: new Set<string>(),
+        payRate: t.payRate, rates: new Set<number>(), hours: 0, gross: 0, shifts: 0, jobs: new Set<string>(), roles: new Set<string>(),
       };
     e.hours = round2(e.hours + t.hours);
     e.gross = round2(e.gross + t.gross);
     e.shifts++;
     e.jobs.add(t.wofId);
     e.roles.add(t.role);
+    e.rates.add(t.payRate);
     map.set(t.employeeId, e);
   });
 
@@ -368,19 +404,30 @@ function ByPerson({ rows, sort, onSort }: { rows: Line[]; sort: SortState; onSor
       // Withheld rather than removed. A column that vanishes reads as a bug;
       // "Hidden" tells the reader the number exists and is not theirs, which is
       // the honest answer and the one that stops them going to ask for it.
-      key: 'rate', label: 'Rate', sortKey: 'rate', align: 'right', nowrap: true,
+      key: 'rate', label: 'Rate', sortKey: canSeePay ? 'rate' : undefined, align: 'right', nowrap: true,
+      cell: (p) => {
+        if (!canSeePay) {
+          return (
+            <span className="text-ink-3 tip" tabIndex={0} data-tip={ROLES.denial('pay.view') || ''}>
+              Hidden
+            </span>
+          );
+        }
+        const rs = [...p.rates].sort((a, b) => a - b);
+        const label = rs.length > 1 ? `${money(rs[0])}–${money(rs[rs.length - 1])}/hr` : `${money(p.payRate)}/hr`;
+        return <span className="tabular-nums text-ink-2">{label}</span>;
+      },
+    },
+    {
+      key: 'gross', label: 'Gross', sortKey: canSeePay ? 'gross' : undefined, align: 'right', nowrap: true,
       cell: (p) =>
-        ROLES.can('pay.view') ? (
-          <span className="tabular-nums text-ink-2">{money(p.payRate)}/hr</span>
+        canSeePay ? (
+          <span className="tabular-nums font-semibold text-ink">{money(p.gross)}</span>
         ) : (
           <span className="text-ink-3 tip" tabIndex={0} data-tip={ROLES.denial('pay.view') || ''}>
             Hidden
           </span>
         ),
-    },
-    {
-      key: 'gross', label: 'Gross', sortKey: 'gross', align: 'right', nowrap: true,
-      cell: (p) => <span className="tabular-nums font-semibold text-ink">{money(p.gross)}</span>,
     },
   ];
 
@@ -391,11 +438,11 @@ function ByPerson({ rows, sort, onSort }: { rows: Line[]; sort: SortState; onSor
       rowKey={(p) => p.employeeId}
       sort={sort}
       onSort={onSort}
-      rowHref={(p) => `/staff/${p.employeeId}`}
+      rowHref={ROLES.can('staff.view') ? (p) => `/staff/${p.employeeId}` : undefined}
       footer={{
         name: `${people.length} people`,
         hours: people.reduce((s, p) => s + p.hours, 0).toFixed(1),
-        gross: money(people.reduce((s, p) => s + p.gross, 0), { pence: false }),
+        gross: canSeePay ? money(people.reduce((s, p) => s + p.gross, 0), { pence: false }) : 'Hidden',
       }}
     />
   );
@@ -481,7 +528,7 @@ function ByJob({ rows, sort, onSort }: { rows: Line[]; sort: SortState; onSort: 
       rowKey={(j) => j.wof.id}
       sort={sort}
       onSort={onSort}
-      rowHref={(j) => `/wofs/${j.wof.id}#timesheets`}
+      rowHref={ROLES.can('wof.view') ? (j) => `/wofs/${j.wof.id}#timesheets` : undefined}
       footer={{
         name: `${jobs.length} job${jobs.length === 1 ? '' : 's'}`,
         hours: jobs.reduce((s, j) => s + j.hours, 0).toFixed(1),
@@ -518,8 +565,13 @@ function ByLine({ rows, sort, onSort }: { rows: Line[]; sort: SortState; onSort:
         ),
     },
     {
-      key: 'gross', label: 'Gross', sortKey: 'gross', align: 'right', nowrap: true,
-      cell: (t) => <span className="tabular-nums font-semibold text-ink">{money(t.gross)}</span>,
+      key: 'gross', label: 'Gross', sortKey: ROLES.can('pay.view') ? 'gross' : undefined, align: 'right', nowrap: true,
+      cell: (t) =>
+        ROLES.can('pay.view') ? (
+          <span className="tabular-nums font-semibold text-ink">{money(t.gross)}</span>
+        ) : (
+          <span className="text-ink-3">Hidden</span>
+        ),
     },
   ];
 
@@ -530,11 +582,11 @@ function ByLine({ rows, sort, onSort }: { rows: Line[]; sort: SortState; onSort:
       rowKey={(t, i) => `${t.wofId}-${t.employeeId}-${t.date}-${i}`}
       sort={sort}
       onSort={onSort}
-      rowHref={(t) => `/wofs/${t.wofId}#timesheets`}
+      rowHref={ROLES.can('wof.view') ? (t) => `/wofs/${t.wofId}#timesheets` : undefined}
       footer={{
         name: `${sorted.length} timesheet${sorted.length === 1 ? '' : 's'}${rows.length > 400 ? ' (first 400 shown)' : ''}`,
         hours: sorted.reduce((s, t) => s + t.hours, 0).toFixed(1),
-        gross: money(sorted.reduce((s, t) => s + t.gross, 0), { pence: false }),
+        gross: ROLES.can('pay.view') ? money(sorted.reduce((s, t) => s + t.gross, 0), { pence: false }) : 'Hidden',
       }}
     />
   );

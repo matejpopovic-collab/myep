@@ -1142,8 +1142,8 @@ export function DeploymentBuilder({
                 <span style={{ width: 13 }} />
                 <span className="flex-1">Role</span>
                 <span className="w-16 text-right">Category</span>
-                <span className="w-28 text-right">2027 {WAGES.framework(W.wageFramework(w)).short} applied</span>
-                <span className="w-24 text-right">2027 pay rate</span>
+                <span className="w-28 text-right">{new Date(w.start).getFullYear()} {WAGES.framework(W.wageFramework(w)).short} applied</span>
+                <span className="w-24 text-right">{new Date(w.start).getFullYear()} pay rate</span>
                 <span className="w-24 text-right">Charge</span>
               </div>
               {shown.map((c) => {
@@ -1803,10 +1803,11 @@ export function CopyDeploymentDialog({
   const [picked, setPicked] = useState<string[]>([]);
   const [newPlace, setNewPlace] = useState('');
 
-  if (!view) {
-    onClose();
-    return null;
-  }
+  useEffect(() => {
+    if (!view) onClose();
+  }, [view, onClose]);
+
+  if (!view) return null;
 
   const others = (w.places || []).filter((pl) => pl.id !== view.placeId);
   const toggle = (id: string) =>

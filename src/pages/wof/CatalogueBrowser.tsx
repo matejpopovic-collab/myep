@@ -372,7 +372,7 @@ function FamilyRow({
                 style={{
                   cursor: ok ? 'pointer' : 'not-allowed',
                   background: on ? 'var(--accent)' : 'var(--surface)',
-                  color: on ? '#fff' : ok ? 'var(--ink-2)' : 'var(--ink-3)',
+                  color: on ? 'var(--accent-on)' : ok ? 'var(--ink-2)' : 'var(--ink-3)',
                   borderColor: on ? 'var(--accent)' : 'var(--surface-line)',
                   borderStyle: ok ? 'solid' : 'dashed',
                   fontWeight: on ? 600 : 400,

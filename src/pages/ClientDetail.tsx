@@ -128,9 +128,11 @@ export default function ClientDetailPage() {
           </div>
 
         <div className="flex items-center gap-2">
-          <button type="button" className="btn btn-secondary" onClick={() => navigate(`/events?client=${c.id}`)}>
-            <Icon name="events" decorative /> Their events
-          </button>
+          {ROLES.can('staffing.view') ? (
+            <button type="button" className="btn btn-secondary" onClick={() => navigate(`/events?client=${c.id}`)}>
+              <Icon name="events" decorative /> Their events
+            </button>
+          ) : null}
           <MenuButton
             label={`Actions for ${c.name}`}
             items={[
@@ -251,7 +253,7 @@ export default function ClientDetailPage() {
             ['requirements', `Requirements${c.tags.length ? ` (${c.tags.length})` : ''}`],
             ['rates', `Rates${agreed ? ` (${agreed})` : ''}`],
             ['documents', `Documents${docs.length ? ` (${docs.length})` : ''}`],
-            ['work', `Work & events (${jobs.length + events.length})`],
+            ['work', `Work & events (${jobs.length + events.filter((ev) => !jobs.some((w) => w.eventId === ev.id)).length})`],
             ['portal', `Portal access${portal.total ? ` (${portal.active + portal.pending})` : ''}`],
             ['history', 'History'],
           ] as [Tab, string][]
@@ -269,8 +271,8 @@ export default function ClientDetailPage() {
         ))}
       </div>
 
-      {tab === 'details' ? <DetailsTab c={c} /> : null}
-      {tab === 'requirements' && CLIENT_STORE.CLIENT_REQUIREMENTS_VISIBLE ? <RequirementsTab c={c} /> : null}
+      {tab === 'details' ? <DetailsTab key={c.id} c={c} /> : null}
+      {tab === 'requirements' && CLIENT_STORE.CLIENT_REQUIREMENTS_VISIBLE ? <RequirementsTab key={c.id} c={c} /> : null}
       {tab === 'rates' ? <RatesTab c={c} onSaved={() => undefined} /> : null}
       {tab === 'documents' ? <DocumentsTab c={c} /> : null}
       {tab === 'work' ? <WorkTab c={c} /> : null}
@@ -483,7 +485,7 @@ function DetailsTab({ c }: { c: Client }) {
           <F label="Full legal name" hint="Company or individual — who the contract is with.">
             <input className="field" placeholder="e.g. Festival Republic Ltd" value={legalName} onChange={(e) => setLegalName(e.target.value)} />
           </F>
-          <F label="Trading name" hint="If different. This is the name shown across EP Roster." error={nameError}>
+          <F label="Trading name" hint="If different. This is the name shown across EP Hub." error={nameError}>
             <input className="field" value={name} onChange={(e) => setName(e.target.value)} />
           </F>
         </div>

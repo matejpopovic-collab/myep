@@ -15,7 +15,7 @@ import { Pill } from '@/components/primitives';
 import { useToast } from '@/components/Toast';
 import { TONE_BG, TONE_HEX } from '@/lib/status';
 import { addDays, fmtDate, fmtDateFull, money, round2 } from '@/lib/format';
-import { client as clientById } from '@/data/db';
+import { NOW, client as clientById } from '@/data/db';
 import * as W from '@/lib/wof';
 import * as ROLES from '@/lib/roles';
 import * as XERO from '@/lib/xero';
@@ -164,7 +164,7 @@ function RaiseXeroDialog({ w, kind, onClose }: { w: W.Wof; kind: W.BillingKind; 
     : [{ label: `Deposit — ${dep.pct}% of the quotation`, detail: `${dep.pct}% of ${money(W.quoteValue(w))}`, value: dep.due }];
   const net = doc ? doc.net : round2(dep.due);
   const vat = round2(net * W.VAT_RATE);
-  const due = doc ? doc.dueAt : addDays(new Date(), W.DEPOSIT_TERMS_DAYS);
+  const due = doc ? doc.dueAt : addDays(NOW, W.DEPOSIT_TERMS_DAYS);
 
   const go = async () => {
     setBusy(true);

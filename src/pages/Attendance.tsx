@@ -335,13 +335,13 @@ export default function AttendancePage() {
             <label className="block text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-1.5" htmlFor="from">
               From
             </label>
-            <input className="field w-auto" id="from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <input className="field w-auto" id="from" type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
           </div>
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-1.5" htmlFor="to">
               To
             </label>
-            <input className="field w-auto" id="to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+            <input className="field w-auto" id="to" type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
           </div>
 
           <div className="flex-1" />
@@ -363,9 +363,11 @@ export default function AttendancePage() {
             <strong className="text-ink">{rows.length.toLocaleString()}</strong> of{' '}
             {all.length.toLocaleString()} records
           </span>
-          <Link className="btn btn-ghost btn-sm" to="/check-in-approvals">
-            <Icon name="checkin" decorative className="icon-sm" /> Pending approvals
-          </Link>
+          {ROLES.can('checkin.approve') ? (
+            <Link className="btn btn-ghost btn-sm" to="/check-in-approvals">
+              <Icon name="checkin" decorative className="icon-sm" /> Pending approvals
+            </Link>
+          ) : null}
         </div>
 
         {rows.length ? (

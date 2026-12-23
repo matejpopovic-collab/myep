@@ -30,7 +30,7 @@ import * as WOF from '@/lib/wof';
 import * as HOP from '@/lib/hop';
 import * as ROLES from '@/lib/roles';
 import * as PU from '@/lib/portalusers';
-import { useCheckInsVersion, useNotificationsVersion, useRolesVersion, useTier, useWofVersion } from '@/lib/useStore';
+import { useCheckInsVersion, useClientsVersion, useEventsVersion, useNotificationsVersion, useRolesVersion, useTier, useWofVersion } from '@/lib/useStore';
 
 /* ------------------------------------------------------------------ badges */
 
@@ -85,53 +85,74 @@ interface Hit {
 function GlobalSearch() {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const boxRef = useRef<HTMLInputElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const wofVer = useWofVersion();
+  const evVer = useEventsVersion();
+  const clientVer = useClientsVersion();
+  const roleVer = useRolesVersion();
 
   const hits = useMemo<Hit[]>(() => {
+    void wofVer;
+    void evVer;
+    void clientVer;
+    void roleVer;
     const s = q.trim().toLowerCase();
     if (s.length < 2) return [];
     const out: Hit[] = [];
 
-    WOF.all()
-      .filter((w) => w.title.toLowerCase().includes(s) || w.ref.toLowerCase().includes(s))
-      .slice(0, 5)
-      .forEach((w) => {
-        const st = WOF.stage(w.stage) || WOF.TERMINAL[w.stage as WOF.TerminalId];
-        out.push({
-          kind: 'WOF', icon: 'fileText', label: `${w.ref} · ${w.title}`,
-          meta: `${st?.label ?? w.stage} · ${money(WOF.contractValue(w), { pence: false })}`,
-          href: `/wofs/${w.id}`,
+    if (ROLES.can('wof.view')) {
+      WOF.all()
+        .filter((w) => w.title.toLowerCase().includes(s) || w.ref.toLowerCase().includes(s))
+        .slice(0, 5)
+        .forEach((w) => {
+          const st = WOF.stage(w.stage) || WOF.TERMINAL[w.stage as WOF.TerminalId];
+          out.push({
+            kind: 'WOF', icon: 'fileText', label: `${w.ref} · ${w.title}`,
+            meta: `${st?.label ?? w.stage} · ${money(WOF.contractValue(w), { pence: false })}`,
+            href: `/wofs/${w.id}`,
+          });
         });
-      });
+    }
 
-    EVENTS.filter((e) => e.name.toLowerCase().includes(s))
-      .slice(0, 5)
-      .forEach((e) => {
-        const cov = eventCoverage(e);
-        out.push({
-          kind: 'Event', icon: 'events', label: e.name,
-          meta: `${cov.filled}/${cov.required} filled · ${timing(e.start, e.end).label}`,
-          href: `/events/${e.id}`,
+    if (ROLES.can('staffing.view')) {
+      EVENTS.filter((e) => e.name.toLowerCase().includes(s))
+        .slice(0, 5)
+        .forEach((e) => {
+          const cov = eventCoverage(e);
+          out.push({
+            kind: 'Event', icon: 'events', label: e.name,
+            meta: `${cov.filled}/${cov.required} filled · ${timing(e.start, e.end).label}`,
+            href: `/events/${e.id}`,
+          });
         });
-      });
+    }
 
-    EMPLOYEES.filter((e) => e.name.toLowerCase().includes(s))
-      .slice(0, 5)
-      .forEach((e) =>
-        out.push({
-          kind: 'Staff', icon: 'staff', label: e.name,
-          meta: `${e.office} · ${statusMeta(e.status).label}`,
-          href: `/staff/${e.id}`,
-        }),
-      );
+    if (ROLES.can('staff.view')) {
+      EMPLOYEES.filter((e) => e.name.toLowerCase().includes(s))
+        .slice(0, 5)
+        .forEach((e) =>
+          out.push({
+            kind: 'Staff', icon: 'staff', label: e.name,
+            meta: `${e.office} · ${statusMeta(e.status).label}`,
+            href: `/staff/${e.id}`,
+          }),
+        );
+    }
 
-    CLIENTS.filter((c) => c.name.toLowerCase().includes(s))
-      .slice(0, 5)
-      .forEach((c) => out.push({ kind: 'Client', icon: 'clients', label: c.name, meta: c.code, href: `/clients?id=${c.id}` }));
+    if (ROLES.can('clients.view')) {
+      CLIENTS.filter((c) => c.name.toLowerCase().includes(s))
+        .slice(0, 5)
+        .forEach((c) => out.push({ kind: 'Client', icon: 'clients', label: c.name, meta: c.code, href: `/clients/${c.id}` }));
+    }
 
     return out;
+  }, [q, wofVer, evVer, clientVer, roleVer]);
+
+  useEffect(() => {
+    setActiveIdx(-1);
   }, [q]);
 
   useEffect(() => {
@@ -154,22 +175,24 @@ function GlobalSearch() {
   }, []);
 
   const show = open && q.trim().length >= 2;
+  const clampedIdx = activeIdx >= 0 && activeIdx < hits.length ? activeIdx : -1;
 
   return (
-    <div className="relative flex-1 max-w-lg" ref={wrapRef}>
+    <div className="relative flex-1 max-w-lg min-w-0" ref={wrapRef}>
       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-3 pointer-events-none">
         <Icon name="search" decorative />
       </span>
       <input
         ref={boxRef}
-        className="field pl-9"
+        className="field pl-9 pr-8"
         type="search"
-        placeholder="Search events, staff and clients…"
-        aria-label="Search events, staff and clients"
+        placeholder="Search work orders, events, staff and clients…"
+        aria-label="Search work orders, events, staff and clients"
         role="combobox"
         aria-expanded={show}
         aria-autocomplete="list"
         aria-controls="global-search-results"
+        aria-activedescendant={show && clampedIdx >= 0 ? `global-search-opt-${clampedIdx}` : undefined}
         value={q}
         onChange={(e) => {
           setQ(e.target.value);
@@ -179,17 +202,32 @@ function GlobalSearch() {
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             setOpen(false);
+            setActiveIdx(-1);
             boxRef.current?.blur();
-          }
-          if (e.key === 'Enter' && hits.length) {
-            navigate(hits[0].href);
-            setOpen(false);
+          } else if (e.key === 'ArrowDown' && hits.length) {
+            e.preventDefault();
+            setOpen(true);
+            setActiveIdx((i) => (i + 1) % hits.length);
+          } else if (e.key === 'ArrowUp' && hits.length) {
+            e.preventDefault();
+            setOpen(true);
+            setActiveIdx((i) => (i <= 0 ? hits.length - 1 : i - 1));
+          } else if (e.key === 'Enter' && hits.length) {
+            e.preventDefault();
+            const target = hits[clampedIdx >= 0 ? clampedIdx : 0];
+            if (target) {
+              navigate(target.href);
+              setOpen(false);
+              setActiveIdx(-1);
+            }
           }
         }}
       />
-      <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-3 border border-surface-line rounded px-1.5 py-0.5 pointer-events-none">
-        /
-      </kbd>
+      {!q ? (
+        <kbd className="hidden sm:inline absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-3 border border-surface-line rounded px-1.5 py-0.5 pointer-events-none">
+          /
+        </kbd>
+      ) : null}
       {show ? (
         <div
           id="global-search-results"
@@ -202,11 +240,16 @@ function GlobalSearch() {
             hits.map((h, i) => (
               <Link
                 key={i}
+                id={`global-search-opt-${i}`}
                 to={h.href}
                 role="option"
-                aria-selected={false}
-                className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg no-underline hover:bg-surface-hover"
-                onClick={() => setOpen(false)}
+                aria-selected={i === clampedIdx}
+                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg no-underline hover:bg-surface-hover ${i === clampedIdx ? 'bg-surface-hover' : ''}`}
+                onMouseEnter={() => setActiveIdx(i)}
+                onClick={() => {
+                  setOpen(false);
+                  setActiveIdx(-1);
+                }}
               >
                 <span className="text-ink-3">
                   <Icon name={h.icon} decorative />
@@ -399,12 +442,30 @@ export function Shell() {
   const toast = useToast();
 
   const [collapsed, setCollapsed] = useState(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) return true;
     try {
-      return localStorage.getItem('epteam.nav') === 'collapsed';
+      const saved = localStorage.getItem('epteam.nav');
+      if (saved === 'collapsed' || saved === 'expanded') return saved === 'collapsed';
     } catch {
-      return false;
+      /* private mode */
     }
+    return typeof window !== 'undefined' && window.innerWidth < 900;
   });
+
+  // Auto-collapse on narrow viewports so the rail never squeezes content off-screen.
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setCollapsed(true);
+    };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // On mobile overlays, close the drawer after navigating.
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 720) setCollapsed(true);
+  }, [location.pathname]);
 
   const counts = badgeCounts();
   const me = PORTAL.acting();
@@ -442,10 +503,20 @@ export function Shell() {
 
   return (
     <>
-      <a href="#main" className="sr-only">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-3 focus:py-2 focus:bg-surface focus:text-ink focus:rounded-lg focus:border focus:border-surface-line focus:shadow-pop"
+      >
         Skip to main content
       </a>
       <div className="app-shell" data-nav={collapsed ? 'collapsed' : 'expanded'} id="app-shell">
+        {!collapsed ? (
+          <div
+            className="hidden max-[720px]:block fixed inset-0 bg-black/40 z-50"
+            aria-hidden="true"
+            onClick={() => setCollapsed(true)}
+          />
+        ) : null}
         <aside className="sidebar theme-dark flex flex-col sticky top-0 h-screen">
           <div className="h-14 flex items-center gap-2 px-4 border-b border-surface-line-soft">
             <button
@@ -478,17 +549,20 @@ export function Shell() {
                 {g.items.map((it) => {
                   const n = it.badgeKey ? counts[it.badgeKey] || 0 : 0;
                   const badge = n ? (
-                    <span
-                      className="nav-label pill"
-                      style={{
-                        background: TONE_BG.critical,
-                        color: TONE_HEX.critical,
-                        padding: '1px 6px',
-                        fontSize: 11,
-                      }}
-                    >
-                      {n}
-                    </span>
+                    <>
+                      <span
+                        className="nav-label pill"
+                        style={{
+                          background: TONE_BG.critical,
+                          color: TONE_HEX.critical,
+                          padding: '1px 6px',
+                          fontSize: 11,
+                        }}
+                      >
+                        {n}
+                      </span>
+                      <span className="nav-dot" aria-hidden="true" />
+                    </>
                   ) : null;
 
                   // A parked group renders its items greyed out and inert — same
@@ -644,20 +718,22 @@ export function Shell() {
             )}
             <div className="flex-1" />
             <TierSwitcher />
-            <Link
-              className="btn-icon relative"
-              to={isAdmin ? '/notifications' : PORTAL.home()}
-              aria-label={`Notifications, ${counts.notifications || 0} unread`}
-            >
-              <Icon name="bell" decorative />
-              {counts.notifications ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1 right-1 w-2 h-2 rounded-full"
-                  style={{ background: TONE_HEX.critical, boxShadow: '0 0 0 2px var(--surface)' }}
-                />
-              ) : null}
-            </Link>
+            {isAdmin ? (
+              <Link
+                className="btn-icon relative"
+                to="/notifications"
+                aria-label={`Notifications, ${counts.notifications || 0} unread`}
+              >
+                <Icon name="bell" decorative />
+                {counts.notifications ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 w-2 h-2 rounded-full"
+                    style={{ background: TONE_HEX.critical, boxShadow: '0 0 0 2px var(--surface)' }}
+                  />
+                ) : null}
+              </Link>
+            ) : null}
           </header>
 
           <main className="page-body" id="main" tabIndex={-1}>

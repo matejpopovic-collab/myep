@@ -127,22 +127,19 @@ export function DataTable<R>({
                           : 'none'
                         : undefined
                     }
-                    {...(sortable
-                      ? {
-                          tabIndex: 0,
-                          role: 'button',
-                          onClick: () => onSort!(c.sortKey!),
-                          onKeyDown: (e: React.KeyboardEvent) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              onSort!(c.sortKey!);
-                            }
-                          },
-                        }
-                      : {})}
                   >
-                    {c.label}
-                    {active ? (sort!.dir === 1 ? ' ↑' : ' ↓') : ''}
+                    {sortable ? (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 bg-transparent border-0 p-0 font-inherit uppercase tracking-inherit text-inherit cursor-pointer"
+                        onClick={() => onSort!(c.sortKey!)}
+                      >
+                        {c.label}
+                        {active ? (sort!.dir === 1 ? ' ↑' : ' ↓') : ''}
+                      </button>
+                    ) : (
+                      c.label
+                    )}
                   </th>
                 );
               })}
@@ -163,10 +160,21 @@ export function DataTable<R>({
                 key={rowKey(r, i)}
                 className={rowClass?.(r)}
                 style={rowHref ? { cursor: 'pointer' } : undefined}
+                tabIndex={rowHref ? 0 : undefined}
                 onClick={
                   rowHref
                     ? (e) => {
                         if (!(e.target as HTMLElement).closest('a,button,input,select')) {
+                          navigate(rowHref(r));
+                        }
+                      }
+                    : undefined
+                }
+                onKeyDown={
+                  rowHref
+                    ? (e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+                          e.preventDefault();
                           navigate(rowHref(r));
                         }
                       }

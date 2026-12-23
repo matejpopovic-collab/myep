@@ -33,6 +33,8 @@ export interface ModalProps {
 export function Modal({ title, children, footer, width = 520, spacious = false, onClose }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     restoreRef.current = document.activeElement as HTMLElement;
@@ -42,7 +44,7 @@ export function Modal({ title, children, footer, width = 520, spacious = false, 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
       if (e.key === 'Tab') trapFocus(e, panelRef.current);
     };
@@ -52,7 +54,7 @@ export function Modal({ title, children, footer, width = 520, spacious = false, 
       document.body.style.overflow = prevOverflow;
       restoreRef.current?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   useLayoutEffect(() => {
     const root = panelRef.current;
@@ -253,11 +255,36 @@ export function OverflowMenu({
   useLayoutEffect(place, [place]);
 
   useEffect(() => {
+    const first = popRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    first?.focus();
+  }, []);
+
+  useEffect(() => {
     const outside = (e: MouseEvent) => {
-      if (popRef.current && !popRef.current.contains(e.target as Node)) onClose();
+      const target = e.target as Node;
+      if (anchor?.contains(target)) return;
+      if (popRef.current && !popRef.current.contains(target)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+        anchor?.focus?.();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        const btns = [
+          ...(popRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []),
+        ];
+        if (!btns.length) return;
+        e.preventDefault();
+        const cur = btns.indexOf(document.activeElement as HTMLButtonElement);
+        let next = 0;
+        if (e.key === 'ArrowDown') next = cur < 0 ? 0 : (cur + 1) % btns.length;
+        else if (e.key === 'ArrowUp') next = cur <= 0 ? btns.length - 1 : cur - 1;
+        else if (e.key === 'End') next = btns.length - 1;
+        btns[next]?.focus();
+      }
     };
     const t = window.setTimeout(() => {
       document.addEventListener('mousedown', outside);
@@ -272,7 +299,7 @@ export function OverflowMenu({
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [onClose, place]);
+  }, [anchor, onClose, place]);
 
   return createPortal(
     <div

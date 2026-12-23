@@ -16,7 +16,7 @@
      History    — the audit trail
    ========================================================================== */
 
-import { Fragment, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Icon } from '@/components/Icon';
 import {
@@ -184,33 +184,35 @@ const marginTone = (p: number): Tone => (p >= 30 ? 'healthy' : p >= 15 ? 'atRisk
 
 export default function WofDetailPage() {
   const { id } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
-  const fromCalendar = useLocation().state?.from === 'calendar';
+  const fromCalendar = location.state?.from === 'calendar';
   const toast = useToast();
   useWofVersion();
   // The approval card asks who is signed in and what their role may do, so a
   // persona switch has to redraw this page as well as the sidebar.
   useRolesVersion();
 
-  const w = W.byId(id) || W.all()[0];
-  const [tab, setTab] = useState<TabId>(() => {
-    const h = window.location.hash.replace('#', '');
+  const w = W.byId(id);
+  const hashTab = (): TabId => {
+    const h = location.hash.replace('#', '');
     return (TABS.some((t) => t.id === h) ? h : 'overview') as TabId;
-  });
+  };
+  const [tab, setTab] = useState<TabId>(hashTab);
   const [dialog, setDialogRaw] = useState<Dialog>(null);
   const setDialog = (d: Dialog) =>
-    d?.kind === 'editDeployment'
+    d?.kind === 'editDeployment' && w
       ? navigate(`/wofs/${w.id}/deployments/new?edit=${encodeURIComponent(d.deploymentKey)}`)
       : setDialogRaw(d);
-  // The tab comes from the hash on arrival — a WOF raised a moment ago lands
-  // on #event. Re-read it when the route moves to another job, or the page
-  // would keep whatever tab the previous job was left on.
-  const [seenId, setSeenId] = useState(id);
-  if (seenId !== id) {
-    setSeenId(id);
-    const h = window.location.hash.replace('#', '');
-    setTab((TABS.some((t) => t.id === h) ? h : 'overview') as TabId);
-  }
+  // Sync tab on job switch OR hash navigation (e.g. clicking a deep link to #invoice).
+  useEffect(() => {
+    const h = location.hash.replace('#', '');
+    if (TABS.some((t) => t.id === h)) {
+      setTab(h as TabId);
+    } else {
+      setTab('overview');
+    }
+  }, [id, location.hash]);
 
   if (!w) {
     return (
@@ -2805,6 +2807,9 @@ export function LineTable({
   onDialog: (d: Dialog) => void;
 }) {
   const toast = useToast();
+  const navigate = useNavigate();
+  const quoteDenial = ROLES.denial('wof.quote');
+  const lockHint = locked ? 'Signed quote lines are locked — add a variation instead' : quoteDenial || '';
 
   const head = caption ? (
     <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-2 mt-4">{caption}</div>
@@ -2970,33 +2975,37 @@ export function LineTable({
           items={[
             {
               label: 'Re-price to current rate card', icon: 'refresh',
-              disabled: !W.lineIsStale(l),
-              hint: W.lineIsStale(l)
+              disabled: locked || !!quoteDenial || !W.lineIsStale(l),
+              hint: lockHint || (W.lineIsStale(l)
                 ? 'The rate card has moved since this line was priced'
-                : 'This line is already on the current rate',
+                : 'This line is already on the current rate'),
               onSelect: () => {
                 W.repriceLine(w, l.id, ROLES.actingActor());
                 toast('Line re-priced. The change is in the history.', { tone: 'info' });
               },
             },
-            { label: 'View rate history', icon: 'fileText', onSelect: () => toast('Open Table of charges to see the rate history.') },
+            ...(ROLES.can('charges.view')
+              ? [{ label: 'Open table of charges', icon: 'fileText', onSelect: () => navigate('/charges') }]
+              : []),
             ...(l.kind === 'kit'
               ? [
                   '-' as const,
                   {
                     label: l.hire ? 'Change hire window' : 'Narrow the hire window',
                     icon: 'calendar',
-                    hint: l.hire
+                    disabled: locked || !!quoteDenial,
+                    hint: lockHint || (l.hire
                       ? `Out on days ${W.hireWindow(w, l).from}–${W.hireWindow(w, l).to} of ${W.hireWindow(w, l).days}`
-                      : 'Out for the whole job. Narrow it if the item is only wanted on some days.',
+                      : 'Out for the whole job. Narrow it if the item is only wanted on some days.'),
                     onSelect: () => onDialog({ kind: 'hireWindow', line: l }),
                   },
                   {
                     label: l.subHire ? 'Back onto EP stock' : 'Mark as sub-hire',
                     icon: 'externalLink',
-                    hint: l.subHire
+                    disabled: locked || !!quoteDenial,
+                    hint: lockHint || (l.subHire
                       ? 'Draw this from EP’s own stock again'
-                      : 'Supplied by a third party — draws no EP stock and can never be short',
+                      : 'Supplied by a third party — draws no EP stock and can never be short'),
                     onSelect: () => {
                       W.setSubHire(w, l.id, !l.subHire, ROLES.actingActor());
                       toast(
@@ -3010,7 +3019,12 @@ export function LineTable({
                 ]
               : []),
             '-',
-            { label: 'Remove line', icon: 'trash', danger: true, onSelect: () => onDialog({ kind: 'removeLine', line: l }) },
+            {
+              label: 'Remove line', icon: 'trash', danger: true,
+              disabled: locked || !!quoteDenial,
+              hint: lockHint || undefined,
+              onSelect: () => onDialog({ kind: 'removeLine', line: l }),
+            },
           ]}
         />
       ),
@@ -3539,9 +3553,11 @@ function PickingTab({ w }: { w: W.Wof }) {
                 <span className="text-[13px] text-ink-2">{cov.gap ? `${cov.gap} unfilled` : 'Fully covered'}</span>
               </div>
               <CoverageBar cov={cov} tone={coverageTone(cov, w.start, w.end)} height={8} />
-              <Link className="btn btn-secondary btn-sm w-full mt-3" to={`/events/${ev.id}`}>
-                Open in the staffing tool
-              </Link>
+              {ROLES.can('staffing.view') ? (
+                <Link className="btn btn-secondary btn-sm w-full mt-3" to={`/events/${ev.id}`}>
+                  Open in the staffing tool
+                </Link>
+              ) : null}
             </>
           ) : (
             <p className="text-[13px] text-ink-2 leading-relaxed">
@@ -3560,7 +3576,7 @@ function PickingTab({ w }: { w: W.Wof }) {
           rowKey={(l) => l.id}
           footer={{
             desc: `${kit.length} ${kit.length === 1 ? 'line' : 'lines'}`,
-            qty: kit.reduce((s, l) => s + l.qty, 0).toLocaleString(),
+            qty: kit.reduce((s, l) => s + W.kitQty(w, l), 0).toLocaleString(),
             value: money(kit.reduce((s, l) => s + W.lineValue(l), 0), { pence: false }),
           }}
         />
@@ -3814,18 +3830,20 @@ function TimesheetsTab({ w }: { w: W.Wof }) {
     );
   }
 
-  const byEmp = new Map<string, PersonRow>();
+  const canSeePay = ROLES.can('pay.view');
+  const byEmp = new Map<string, PersonRow & { rates: Set<number> }>();
   ts.forEach((t) => {
     const e =
       byEmp.get(t.employeeId) ||
       {
         employeeId: t.employeeId, name: t.employeeName, employmentType: t.employmentType,
-        payRate: t.payRate, hours: 0, gross: 0, shifts: 0, roles: new Set<string>(),
+        payRate: t.payRate, rates: new Set<number>(), hours: 0, gross: 0, shifts: 0, roles: new Set<string>(),
       };
     e.hours = round2(e.hours + t.hours);
     e.gross = round2(e.gross + t.gross);
     e.shifts++;
     e.roles.add(t.role);
+    e.rates.add(t.payRate);
     byEmp.set(t.employeeId, e);
   });
 
@@ -3835,7 +3853,7 @@ function TimesheetsTab({ w }: { w: W.Wof }) {
   const planned = W.plannedStaffCost(w);
   const variance = round2(totalGross - planned);
 
-  const columns: Column<PersonRow>[] = [
+  const columns: Column<PersonRow & { rates: Set<number> }>[] = [
     {
       key: 'name', label: 'Worker',
       cell: (p) => {
@@ -3862,11 +3880,27 @@ function TimesheetsTab({ w }: { w: W.Wof }) {
     },
     {
       key: 'rate', label: 'Pay rate', align: 'right', nowrap: true,
-      cell: (p) => <span className="tabular-nums text-ink-2">{money(p.payRate)}/hr</span>,
+      cell: (p) => {
+        if (!canSeePay) {
+          return (
+            <span className="text-ink-3 tip" tabIndex={0} data-tip={ROLES.denial('pay.view') || ''}>
+              Hidden
+            </span>
+          );
+        }
+        const rs = [...p.rates].sort((a, b) => a - b);
+        const label = rs.length > 1 ? `${money(rs[0])}–${money(rs[rs.length - 1])}/hr` : `${money(p.payRate)}/hr`;
+        return <span className="tabular-nums text-ink-2">{label}</span>;
+      },
     },
     {
       key: 'gross', label: 'Gross', align: 'right', nowrap: true,
-      cell: (p) => <span className="tabular-nums font-semibold text-ink">{money(p.gross)}</span>,
+      cell: (p) =>
+        canSeePay ? (
+          <span className="tabular-nums font-semibold text-ink">{money(p.gross)}</span>
+        ) : (
+          <span className="text-ink-3">Hidden</span>
+        ),
     },
   ];
 
@@ -3881,11 +3915,11 @@ function TimesheetsTab({ w }: { w: W.Wof }) {
         />
         <Kpi
           label="Gross pay"
-          value={money(totalGross, { pence: false })}
-          sub="Hours × pay rate, including role uplifts"
+          value={canSeePay ? money(totalGross, { pence: false }) : 'Hidden'}
+          sub={canSeePay ? 'Hours × pay rate, including role uplifts' : 'Requires pay-rate permission'}
           tone="neutral"
-          to="/reports/payroll"
-          hint="Opens the payroll output report"
+          to={ROLES.can('report.payroll') ? '/reports/payroll' : undefined}
+          hint={ROLES.can('report.payroll') ? 'Opens the payroll output report' : undefined}
         />
         <Kpi
           label="Planned staff cost"
@@ -3932,6 +3966,7 @@ function TimesheetsTab({ w }: { w: W.Wof }) {
 
 function InvoiceTab({ w }: { w: W.Wof }) {
   const toast = useToast();
+  const [confirmingPaid, setConfirmingPaid] = useState(false);
   const dep = W.deposit(w);
   const cf = W.cashflow(w);
   const contract = W.contractValue(w);
@@ -4067,13 +4102,23 @@ function InvoiceTab({ w }: { w: W.Wof }) {
           <button
             type="button"
             className="btn btn-primary mt-4"
-            onClick={() => {
-              W.markInvoicePaid(w);
-              toast('Payment recorded. The cash flow forecast now shows this as received.', { tone: 'healthy' });
-            }}
+            {...ROLES.gate('wof.edit')}
+            onClick={() => setConfirmingPaid(true)}
           >
             <Icon name="check" decorative /> Record payment received manually
           </button>
+        ) : null}
+        {confirmingPaid ? (
+          <ConfirmDestructive
+            title={`Mark ${w.invoice.number} as paid?`}
+            confirmLabel="Mark paid"
+            message={`This records ${money(balance)} as received against ${w.invoice.number}, updates the cash flow forecast, and closes the invoice.`}
+            onClose={() => setConfirmingPaid(false)}
+            onConfirm={() => {
+              W.markInvoicePaid(w);
+              toast('Payment recorded. The cash flow forecast now shows this as received.', { tone: 'healthy' });
+            }}
+          />
         ) : null}
       </div>
 

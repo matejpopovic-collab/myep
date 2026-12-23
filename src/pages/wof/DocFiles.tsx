@@ -198,7 +198,13 @@ export function DocActions({
           Approve
         </button>
       ) : d.status === 'required' && canUseStd ? (
-        <button type="button" className="btn btn-secondary btn-sm" {...gate} onClick={useStandard} title={std!.name}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          {...gate}
+          onClick={useStandard}
+          title={gate.title || std!.name}
+        >
           Use standard
         </button>
       ) : d.status === 'required' ? (

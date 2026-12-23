@@ -26,7 +26,8 @@ import { TONE_BG, TONE_HEX, TONE_LINE } from '@/lib/status';
 import { addDays, fmtDate, timing } from '@/lib/format';
 import { DOCUMENT_TYPES, NOW, client as clientById, docType } from '@/data/db';
 import * as W from '@/lib/wof';
-import { useWofs } from '@/lib/useStore';
+import * as ROLES from '@/lib/roles';
+import { useRolesVersion, useWofs } from '@/lib/useStore';
 
 type Group = 'job' | 'doc' | 'flat';
 type StatusFilter = 'all' | 'attention' | 'outstanding' | W.DocStatusId;
@@ -48,6 +49,7 @@ const STATUS_OPTIONS: [StatusFilter, string][] = [
 export default function ReportDocuments() {
   const toast = useToast();
   const wofs = useWofs();
+  useRolesVersion();
 
   const [group, setGroup] = useState<Group>(() => {
     try {
@@ -88,7 +90,7 @@ export default function ReportDocuments() {
 
   /** Every document on every live WOF, flattened. */
   const everything: Doc[] = wofs.flatMap((w) => {
-    if (w.stage === 'complete') return [];
+    if (W.isTerminal(w.stage)) return [];
     // A checklist only matters for chasing once the job is confirmed.
     if (!W.atLeast(w, 'order') && !unconfirmed) return [];
     return W.docState(w).docs.map((d) => ({ ...d, wof: w }));
@@ -124,7 +126,7 @@ export default function ReportDocuments() {
     ? 0
     : wofs.reduce(
         (n, w) =>
-          w.stage === 'complete' || W.atLeast(w, 'order') ? n : n + (w.documents?.length ?? 0),
+          W.isTerminal(w.stage) || W.atLeast(w, 'order') ? n : n + (w.documents?.length ?? 0),
         0,
       );
 
@@ -170,9 +172,11 @@ export default function ReportDocuments() {
             <Link className="btn btn-secondary" to="/documents/standard">
               <Icon name="fileText" decorative /> Standard documents
             </Link>
-            <Link className="btn btn-secondary" to="/job-types">
-              <Icon name="settings" decorative /> Configure checklists
-            </Link>
+            {ROLES.can('charges.view') ? (
+              <Link className="btn btn-secondary" to="/job-types">
+                <Icon name="settings" decorative /> Configure checklists
+              </Link>
+            ) : null}
             <button type="button" className="btn btn-secondary" onClick={exportCsv}>
               <Icon name="download" decorative /> Export
             </button>

@@ -139,7 +139,7 @@ export function Rating({ emp }: { emp: Employee }) {
 
   return (
     <span
-      className="inline-flex items-center gap-1.5 tip"
+      className="inline-flex items-center gap-1.5 tip tip-wrap"
       tabIndex={0}
       data-tip={tip}
       role="img"
@@ -149,17 +149,26 @@ export function Rating({ emp }: { emp: Employee }) {
         {[1, 2, 3, 4, 5].map((i) => {
           const on = i <= full;
           const isHalf = !on && i === full + 1 && half;
+          const gradId = `star-half-${emp.id}-${i}`;
           return (
             <svg
               key={i}
               viewBox="0 0 24 24"
               aria-hidden="true"
-              fill={on ? 'var(--tone-at-risk)' : 'none'}
+              fill={on ? 'var(--tone-at-risk)' : isHalf ? `url(#${gradId})` : 'none'}
               stroke={on || isHalf ? 'var(--tone-at-risk)' : 'var(--star-off)'}
               strokeWidth="1.6"
               strokeLinejoin="round"
               style={{ width: 13, height: 13, flex: 'none' }}
             >
+              {isHalf ? (
+                <defs>
+                  <linearGradient id={gradId}>
+                    <stop offset="50%" stopColor="var(--tone-at-risk)" />
+                    <stop offset="50%" stopColor="transparent" />
+                  </linearGradient>
+                </defs>
+              ) : null}
               <path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
             </svg>
           );
@@ -333,27 +342,43 @@ export function EmptyState({
 export interface Crumb {
   label: string;
   to?: string;
+  onClick?: () => void;
 }
 
 export function Breadcrumb({ trail }: { trail: Crumb[] }) {
   return (
     <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[12.5px] mb-2.5">
-      {trail.map((t, i) =>
-        i === trail.length - 1 || !t.to ? (
-          <span key={i} className="text-ink-3" aria-current="page">
-            {t.label}
-          </span>
-        ) : (
+      {trail.map((t, i) => {
+        const last = i === trail.length - 1;
+        return (
           <span key={i} className="flex items-center gap-1.5">
-            <Link to={t.to} className="text-ink-2 no-underline hover:text-ink hover:underline">
-              {t.label}
-            </Link>
-            <span className="text-ink-3" aria-hidden="true">
-              <Icon name="chevronRight" decorative className="icon-sm" />
-            </span>
+            {last ? (
+              <span className="text-ink-3" aria-current="page">
+                {t.label}
+              </span>
+            ) : t.onClick ? (
+              <button
+                type="button"
+                onClick={t.onClick}
+                className="bg-transparent border-0 p-0 font-inherit text-ink-2 hover:text-ink hover:underline cursor-pointer"
+              >
+                {t.label}
+              </button>
+            ) : t.to ? (
+              <Link to={t.to} className="text-ink-2 no-underline hover:text-ink hover:underline">
+                {t.label}
+              </Link>
+            ) : (
+              <span className="text-ink-3">{t.label}</span>
+            )}
+            {!last ? (
+              <span className="text-ink-3" aria-hidden="true">
+                <Icon name="chevronRight" decorative className="icon-sm" />
+              </span>
+            ) : null}
           </span>
-        ),
-      )}
+        );
+      })}
     </nav>
   );
 }

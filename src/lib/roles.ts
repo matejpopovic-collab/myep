@@ -766,7 +766,7 @@ export const canAny = (...caps: Capability[]): boolean => caps.some(can);
 export function denial(cap: Capability): string | null {
   if (can(cap)) return null;
   const meta = capMeta(cap);
-  return `Your role (${actingRole().label}) does not include “${meta?.label || cap}”. A Super Admin can grant it in Account settings.`;
+  return `Your role (${actingRole().label}) does not include “${meta?.label || cap}”. A Super Admin can grant it in Team & roles.`;
 }
 
 /**

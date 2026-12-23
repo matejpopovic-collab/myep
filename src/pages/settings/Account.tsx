@@ -300,16 +300,20 @@ function RolePanel({ member }: { member: ROLES.Member }) {
       </div>
 
       <div className="flex items-center justify-between gap-4 mt-5 pt-4 border-t border-surface-line-soft">
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => setShowDenied((s) => !s)}
-        >
-          <Icon name={showDenied ? 'chevronUp' : 'chevronDown'} decorative />
-          {showDenied
-            ? 'Hide what this role cannot do'
-            : `Show the ${ROLES.ALL_CAPS.length - role.caps.length} things it cannot do`}
-        </button>
+        {ROLES.ALL_CAPS.length - role.caps.length > 0 ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setShowDenied((s) => !s)}
+          >
+            <Icon name={showDenied ? 'chevronUp' : 'chevronDown'} decorative />
+            {showDenied
+              ? 'Hide what this role cannot do'
+              : `Show the ${ROLES.ALL_CAPS.length - role.caps.length} things it cannot do`}
+          </button>
+        ) : (
+          <span className="text-[12px] text-ink-3">This role holds every permission.</span>
+        )}
         <p className="text-[11.5px] text-ink-3 text-right">
           {admins.length === 1
             ? `Ask ${admins[0].name} to change it.`

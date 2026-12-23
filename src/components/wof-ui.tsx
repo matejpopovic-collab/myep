@@ -509,7 +509,7 @@ export function ClientLink({ id }: { id: string | null | undefined }) {
   if (!c) return <>—</>;
   if (!ROLES.can('clients.view')) return <span className="text-[13px] text-ink-2">{c.name}</span>;
   return (
-    <Link to={`/clients?id=${c.id}`} className="text-[13px] text-ink-2 no-underline hover:text-ink hover:underline">
+    <Link to={`/clients/${c.id}`} className="text-[13px] text-ink-2 no-underline hover:text-ink hover:underline">
       {c.name}
     </Link>
   );
@@ -517,6 +517,14 @@ export function ClientLink({ id }: { id: string | null | undefined }) {
 
 export function WofLink({ wof, showTitle = true }: { wof: W.Wof | null | undefined; showTitle?: boolean }) {
   if (!wof) return <span className="text-ink-3">—</span>;
+  if (!ROLES.can('wof.view')) {
+    return (
+      <span>
+        <span className="font-mono text-[12px] text-ink-3">{wof.ref}</span>
+        {showTitle ? <span className="block text-[13px] text-ink-2">{wof.title}</span> : null}
+      </span>
+    );
+  }
   return (
     <Link to={`/wofs/${wof.id}`} className="no-underline">
       <span className="font-mono text-[12px] text-accent">{wof.ref}</span>
