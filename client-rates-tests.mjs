@@ -469,6 +469,45 @@ if (!RR) {
 }
 
 /* ========================================================================== */
+group('11. A card’s percentage is editable, by whoever owns the published table');
+{
+  const finance = R.members().find((m) => m.status === 'active' && R.ROLES[m.roleId]?.caps.includes('charges.edit'));
+  const dealer = R.members().find((m) => m.status === 'active' &&
+    R.ROLES[m.roleId]?.caps.includes('clients.rates') && !R.ROLES[m.roleId]?.caps.includes('charges.edit'));
+  const lab = DB.CHARGES.find((c) => !c.retired && c.kind === 'staff' && c.labour?.nlw);
+  const kit = DB.CHARGES.find((c) => !c.retired && c.kind === 'kit');
+  const row = lab.labour.nlw;
+  const kitList = DB.rateAt(kit.id, DB.NOW, 'standard').charge;
+
+  eq('every card starts on the sheet', DB.RATE_CARDS.some((c) => RATES.cardEdited(c.id)), false);
+  eq('  · and a staff line on Preferred reads the sheet’s Rate B', RATES.frameworkRate(lab.id, DB.NOW, 'preferred', 'nlw').charge, row.b);
+
+  if (dealer) {
+    R.setActing(dealer.id);
+    eq('an account manager cannot move a card', RATES.setCardMarkups({ preferred: 12 }).ok, false);
+    eq('  · and nothing moved', DB.rateCard('preferred').markup, 0.10);
+  }
+
+  R.setActing(finance.id);
+  eq('below cost is refused', RATES.setCardMarkups({ preferred: -1 }).ok, false);
+  eq('over 100% is refused', RATES.setCardMarkups({ premium: 150 }).ok, false);
+  eq('Finance can set Preferred to 12%', RATES.setCardMarkups({ preferred: 12 }).ok, true);
+  eq('  · the card says so', DB.markupLabel(DB.rateCard('preferred')), '+12%');
+  ok('  · and so does its blurb', /Cost plus 12%\./.test(DB.rateCard('preferred').blurb), DB.rateCard('preferred').blurb);
+  ok('  · a staff line is cost × 1.12', near(RATES.frameworkRate(lab.id, DB.NOW, 'preferred', 'nlw').charge, Math.round(row.cost * 1.12 * 100) / 100));
+  ok('  · a kit line moves by the card’s factor', near(DB.rateAt(kit.id, DB.NOW, 'preferred').charge, Math.round(kitList * 1.12 / 1.05 * 100) / 100));
+  eq('  · Standard is untouched, still the sheet’s Rate A', RATES.frameworkRate(lab.id, DB.NOW, 'standard', 'nlw').charge, row.a);
+  eq('  · and the change is logged', RATES.cardChanges('preferred')[0]?.to, 0.12);
+
+  eq('decimals are kept: Premium at 17.5%', RATES.setCardMarkups({ premium: 17.5 }).ok, true);
+  eq('  · labelled +17.5%', DB.markupLabel(DB.rateCard('premium')), '+17.5%');
+
+  eq('back to the sheet', RATES.resetCardMarkups().ok, true);
+  eq('  · no card is edited', DB.RATE_CARDS.some((c) => RATES.cardEdited(c.id)), false);
+  eq('  · and Preferred reads the typed Rate B again', RATES.frameworkRate(lab.id, DB.NOW, 'preferred', 'nlw').charge, row.b);
+}
+
+/* ========================================================================== */
 /* The tally reads the same as every other harness here, and deliberately: the
    drift check reads these lines rather than an exit code, and a harness that
    reports itself in its own dialect is one it silently treats as crashed. */

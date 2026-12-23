@@ -37,9 +37,10 @@ import * as W from '@/lib/wof';
 import * as RATES from '@/lib/rates';
 import * as ROLES from '@/lib/roles';
 import * as CHARGES_LIB from '@/lib/charges';
-import { useChargesVersion, useWofs } from '@/lib/useStore';
+import { useChargesVersion, useRatesVersion, useWofs } from '@/lib/useStore';
 import * as SHELVES from '@/lib/shelves';
 import { DeptChips } from '@/components/DeptChips';
+import { RateCardsDialog } from '@/components/RateCardsDialog';
 
 type KindFilter = 'all' | ChargeKind;
 
@@ -70,6 +71,8 @@ export default function ChargesPage() {
   const [editing, setEditing] = useState<Charge | null>(null);
   const [details, setDetails] = useState<Charge | null>(null);
   const [adding, setAdding] = useState(false);
+  const [editingCards, setEditingCards] = useState(false);
+  useRatesVersion();
   const [, force] = useState(0);
 
   // A line added, corrected or retired anywhere — including on the stock
@@ -255,6 +258,15 @@ export default function ChargesPage() {
         </div>
       </div>
 
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3">Rate cards</div>
+        {ROLES.can('charges.edit') ? (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditingCards(true)}>
+            <Icon name="edit" decorative className="icon-sm" />
+            Edit percentages
+          </button>
+        ) : null}
+      </div>
       <div className="grid gap-3 mb-5 md:grid-cols-3">
         {RATE_CARDS.map((rc) => {
           const on = rc.id === card;
@@ -365,6 +377,7 @@ export default function ChargesPage() {
         />
       ) : null}
 
+      {editingCards ? <RateCardsDialog onClose={() => setEditingCards(false)} /> : null}
       {adding ? (
         <NewChargeDialog
           initialKind={kind === 'all' ? 'staff' : kind}

@@ -40,6 +40,7 @@ import { floorLine } from '../wof/WageFramework';
 import { useRatesVersion } from '@/lib/useStore';
 import * as SHELVES from '@/lib/shelves';
 import { DeptChips } from '@/components/DeptChips';
+import { RateCardsDialog } from '@/components/RateCardsDialog';
 
 
 type KindFilter = 'all' | ChargeKind;
@@ -62,6 +63,7 @@ export default function RatesTab({ c, onSaved }: { c: Client; onSaved: () => voi
   const [editing, setEditing] = useState<{ chargeId: string } | null>(null);
   const [clearing, setClearing] = useState<RATES.RateRow | null>(null);
   const [movingTo, setMovingTo] = useState<string | null>(null);
+  const [editingCards, setEditingCards] = useState(false);
 
   const card = RATES.clientCard(c.id);
   const enabled = RATES.clientFrameworks(c.id);
@@ -110,8 +112,14 @@ export default function RatesTab({ c, onSaved }: { c: Client; onSaved: () => voi
   return (
     <>
       {/* --- the card ------------------------------------------------------ */}
-      <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-2">
-        Rate card
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3">Rate card</div>
+        {ROLES.can('charges.edit') ? (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditingCards(true)}>
+            <Icon name="edit" decorative className="icon-sm" />
+            Edit percentages
+          </button>
+        ) : null}
       </div>
       <div className="grid gap-3 md:grid-cols-3 mb-2">
         {RATE_CARDS.map((rc) => {
@@ -549,6 +557,7 @@ export default function RatesTab({ c, onSaved }: { c: Client; onSaved: () => voi
         />
       ) : null}
 
+      {editingCards ? <RateCardsDialog onClose={() => setEditingCards(false)} /> : null}
       {movingTo ? (
         <MoveCard
           client={c}

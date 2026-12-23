@@ -954,7 +954,13 @@ function buildDayEntries(): DayEntry[] {
    table is now Standard's 1.05: Preferred 1.10 / 1.05, Premium 1.20 / 1.05.
    "Published" is decided by DEFAULT_CARD, not by factor === 1. */
 const STANDARD_MARKUP = 0.05;
-const markup = (m: number) => ({ markup: m, factor: Math.round(((1 + m) / (1 + STANDARD_MARKUP)) * 1e6) / 1e6 });
+/** The markup the published table of charges is priced at. Every card's
+    factor is measured against it, so moving one card's percentage moves that
+    card and nothing else. */
+export const PUBLISHED_MARKUP = STANDARD_MARKUP;
+/** A card's markup on cost, and the factor it puts on the published charge-out. */
+export const cardMarkup = (m: number) => ({ markup: m, factor: Math.round(((1 + m) / (1 + PUBLISHED_MARKUP)) * 1e6) / 1e6 });
+const markup = cardMarkup;
 
 export const RATE_CARDS: RateCard[] = [
   { id: 'standard',  label: 'Standard',  ...markup(STANDARD_MARKUP),
@@ -966,7 +972,16 @@ export const RATE_CARDS: RateCard[] = [
 ];
 
 /** "+5%" — the card's markup on cost, as the rate card states it. */
-export const markupLabel = (rc: RateCard): string => `+${Math.round(rc.markup * 100)}%`;
+export const markupLabel = (rc: RateCard): string => `+${pctText(rc.markup)}%`;
+
+/** 0.075 -> "7.5", 0.1 -> "10". Two decimals at most, no trailing zeros. */
+export const pctText = (m: number): string => String(Math.round(m * 10000) / 100);
+
+/** The markups the 2027 labour sheet was typed at — Rate A, B and C. While a
+    card still holds its sheet markup, staff lines read the sheet's own typed
+    figure; once someone edits the card, they are cost × (1 + markup). Taken
+    before `lib/rates.ts` replays any edit over RATE_CARDS. */
+export const SHEET_MARKUP: Record<string, number> = Object.fromEntries(RATE_CARDS.map((c) => [c.id, c.markup]));
 
 export const DEFAULT_CARD = 'standard';
 

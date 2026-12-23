@@ -44,8 +44,8 @@
    ========================================================================== */
 
 import {
-  CHARGES, CLIENTS, DEFAULT_CARD, NOW, RATE_CARDS, charge as chargeById,
-  client as clientById, rateAt, rateCard, scaleTiers,
+  CHARGES, CLIENTS, DEFAULT_CARD, NOW, RATE_CARDS, SHEET_MARKUP, cardMarkup, charge as chargeById,
+  client as clientById, pctText, rateAt, rateCard, scaleTiers,
 } from '@/data/db';
 import type { Charge, ChargeKind, ChargeUnit, ClientPrice, RateCard, ResolvedRate } from '@/data/types';
 import { CARD_COLUMN, LABOUR_ORDER } from '@/data/labour';
@@ -160,6 +160,131 @@ const SEED: ClientPrice[] = [
   });
   if (touched) persist();
 })();
+
+/* ---------------------------------------------------- card percentages */
+/*
+   The three cards' markups are editable — by `charges.edit`, not
+   `clients.rates`, because a card is a position on the PUBLISHED table and
+   moving it moves the price of every account on it, which is exactly the
+   thing an account manager agreeing one client's deal must not be able to do.
+
+   Kept in a journal of its own, replayed over RATE_CARDS at import (the same
+   way `clients.ts` replays over CLIENTS), so `rateAt` in db.ts reads the edited
+   factor without knowing this module exists. Nothing already quoted moves:
+   `snap` froze the rate on every line, and `lineIsStale` will offer the
+   re-price, line by line, as it does for a rate rise.
+*/
+
+const CARD_KEY = 'eprosta.ratecards.v1';
+
+export interface CardChange {
+  cardId: string;
+  from: number;
+  to: number;
+  at: string;
+  by: string;
+}
+
+interface CardJournal {
+  v: 1;
+  /** cardId -> markup on cost (0.05 = 5%). Absent = the sheet's. */
+  markups: Record<string, number>;
+  /** Newest last. */
+  log: CardChange[];
+}
+
+function loadCards(): CardJournal {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CARD_KEY) || 'null') as CardJournal | null;
+    if (!raw || raw.v !== 1 || !raw.markups) return { v: 1, markups: {}, log: [] };
+    return { v: 1, markups: raw.markups, log: raw.log || [] };
+  } catch {
+    return { v: 1, markups: {}, log: [] };
+  }
+}
+
+let CARDS: CardJournal = loadCards();
+
+/** Lowest and highest markup a card may be set to, as fractions. */
+export const MARKUP_MIN = 0;
+export const MARKUP_MAX = 1;
+
+const BLURB_PCT = /Cost plus [\d.]+%\./;
+
+function applyCards(): void {
+  RATE_CARDS.forEach((rc) => {
+    const m = CARDS.markups[rc.id];
+    const next = typeof m === 'number' && Number.isFinite(m) ? m : SHEET_MARKUP[rc.id] ?? rc.markup;
+    Object.assign(rc, cardMarkup(next));
+    rc.blurb = rc.blurb.replace(BLURB_PCT, `Cost plus ${pctText(next)}%.`);
+  });
+}
+applyCards();
+
+/** The markup the labour sheet typed this card at. */
+export const sheetMarkup = (cardId: string): number => SHEET_MARKUP[cardId] ?? rateCard(cardId).markup;
+
+/** Has someone moved this card off the sheet's percentage? */
+export const cardEdited = (cardId: string): boolean =>
+  Math.abs(rateCard(cardId).markup - sheetMarkup(cardId)) > 1e-9;
+
+/** Every percentage change, newest first. */
+export const cardChanges = (cardId?: string): CardChange[] =>
+  CARDS.log.filter((c) => !cardId || c.cardId === cardId).slice().reverse();
+
+export function setCardMarkupsBlocker(): string | null {
+  if (!ROLES.can('charges.edit')) return ROLES.denial('charges.edit') || 'You cannot change the rate cards.';
+  return null;
+}
+
+/** Why this percentage cannot be saved, or null. `pct` is in percent (7.5 = 7.5%). */
+export function markupProblem(pct: number): string | null {
+  if (!Number.isFinite(pct)) return 'Enter a percentage.';
+  if (pct < MARKUP_MIN * 100) return 'A card cannot charge below cost.';
+  if (pct > MARKUP_MAX * 100) return `Keep it at ${MARKUP_MAX * 100}% or below.`;
+  return null;
+}
+
+/**
+ * Set any of the cards' markups at once. `next` is cardId -> percent
+ * (10 = cost plus 10%). Cards whose figure did not change are left alone and
+ * not logged.
+ */
+export function setCardMarkups(next: Record<string, number>, opts: { by?: string } = {}): Result {
+  const blocker = setCardMarkupsBlocker();
+  if (blocker) return { ok: false, reason: blocker };
+  for (const [id, pct] of Object.entries(next)) {
+    if (!RATE_CARDS.some((c) => c.id === id)) return { ok: false, reason: 'No such rate card.' };
+    const why = markupProblem(pct);
+    if (why) return { ok: false, reason: `${rateCard(id).label}: ${why}` };
+  }
+  const by = opts.by || ROLES.actingActor().name;
+  const at = new Date().toISOString();
+  let changed = 0;
+  Object.entries(next).forEach(([id, pct]) => {
+    const to = Math.round(pct * 100) / 10000;
+    const from = rateCard(id).markup;
+    if (Math.abs(to - from) < 1e-9) return;
+    if (Math.abs(to - sheetMarkup(id)) < 1e-9) delete CARDS.markups[id];
+    else CARDS.markups[id] = to;
+    CARDS.log.push({ cardId: id, from, to, at, by });
+    changed += 1;
+  });
+  if (!changed) return { ok: true };
+  applyCards();
+  try {
+    localStorage.setItem(CARD_KEY, JSON.stringify(CARDS));
+  } catch {
+    /* private mode — degrades to in-memory */
+  }
+  emit();
+  return { ok: true };
+}
+
+/** Put every card back on the sheet's percentage. Logged like any other change. */
+export function resetCardMarkups(): Result {
+  return setCardMarkups(Object.fromEntries(RATE_CARDS.map((c) => [c.id, sheetMarkup(c.id) * 100])));
+}
 
 /* ------------------------------------------------------ wage frameworks */
 
@@ -377,15 +502,21 @@ export function labourRoles(fw: string | null | undefined): { charge: Charge; ra
  * rate card, not a factor: the sheet says no work order deviates from them,
  * and 0.94 of Rate B is not Rate A.
  */
+/** One card's figure for a labour row: the sheet's own while the card holds
+    the sheet's markup, cost × (1 + markup) once someone has moved it. */
+export function labourCharge(card: LabourRate, cardId: string): number {
+  const col = CARD_COLUMN[cardId] || CARD_COLUMN[DEFAULT_CARD];
+  return cardEdited(cardId) ? round2(card.cost * (1 + rateCard(cardId).markup)) : card[col];
+}
+
 function fromLabourCard(base: ResolvedRate, card: LabourRate, cardId: string, fw: WageFrameworkId): ResolvedRate {
-  const col = CARD_COLUMN[cardId] || 'b';
   return {
     ...base,
     cost: card.cost,
-    charge: card[col],
+    charge: labourCharge(card, cardId),
     listCharge: card.b,
     tiers: [],
-    basis: col === 'b' ? 'standard' : 'card',
+    basis: (CARD_COLUMN[cardId] || 'b') === 'b' ? 'standard' : 'card',
     framework: fw,
     wagePremium: 0,
     payRate: card.pay,
