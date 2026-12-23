@@ -32,6 +32,8 @@ import * as EV from '@/lib/events';
 import * as W from '@/lib/wof';
 import * as NOTIFY from '@/lib/notifications';
 import { useEventsVersion } from '@/lib/useStore';
+import * as RESEED from '@/lib/reseed';
+import { seedDrift, seedToday } from '@/data/clock';
 
 type SortKey = 'urgency' | 'date' | 'gap' | 'name';
 
@@ -76,6 +78,7 @@ export default function EventsPage() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<EpEvent | null>(null);
   const [deleting, setDeleting] = useState<EpEvent | null>(null);
+  const [movingSeed, setMovingSeed] = useState(false);
 
   const clientFilter = params.get('client');
 
@@ -84,6 +87,15 @@ export default function EventsPage() {
   to.setDate(to.getDate() + weeks * 7);
 
   const inWindow = (ev: EpEvent) => new Date(ev.start) < to && new Date(ev.end) >= from;
+
+  /* The sample data is pinned to the day this browser first opened the app
+     (src/data/clock.ts). Leave the profile long enough and every demo event
+     ends before this week — the list empties and "No events match these
+     filters" blames filters that are not the cause. When the seed is a week
+     or more behind AND nothing at all ends from this week on, say what is
+     actually wrong and offer the fix here. */
+  const drift = seedDrift();
+  const seedStale = drift >= 7 && EVENTS.length > 0 && !EVENTS.some((ev) => new Date(ev.end) >= from);
 
   const events = EVENTS.filter((ev) => {
     if (!inWindow(ev)) return false;
@@ -285,7 +297,23 @@ export default function EventsPage() {
           {/* Two different empty states. "Nothing matches your filters" and
               "there is nothing here at all" need different offers, and showing
               "Clear all filters" to somebody with no events is a dead end. */}
-          {EVENTS.length ? (
+          {seedStale ? (
+            <EmptyState
+              iconName="events"
+              title="The sample events are all in the past"
+              body={`The demo data is posed around ${fmtDate(seedToday())}, ${Math.round(drift / 7)} ${Math.round(drift / 7) === 1 ? 'week' : 'weeks'} ago, so every event has already finished and there is nothing left to staff. Move it to today to get live events back. This re-seeds the demo, so anything you have changed in this browser is discarded.`}
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button type="button" className="btn btn-primary" onClick={() => setMovingSeed(true)}>
+                    <Icon name="refresh" decorative /> Move sample data to today
+                  </button>
+                  <Link className="btn btn-secondary" to="/settings/account">
+                    Account settings
+                  </Link>
+                </div>
+              }
+            />
+          ) : EVENTS.length ? (
             <EmptyState
               iconName="events"
               title="No events match these filters"
@@ -343,6 +371,17 @@ export default function EventsPage() {
             reveal(ev);
             toast(`${ev.name} updated.`, { tone: 'healthy' });
           }}
+        />
+      ) : null}
+
+      {movingSeed ? (
+        <ConfirmDestructive
+          title="Move the sample data to today?"
+          confirmLabel="Move to today"
+          typeToConfirm="move"
+          onClose={() => setMovingSeed(false)}
+          onConfirm={() => RESEED.moveSampleDataToToday(`${import.meta.env.BASE_URL || '/'}events`.replace(/\/\/+/g, '/'))}
+          message={RESEED.MOVE_TO_TODAY_MESSAGE}
         />
       ) : null}
 

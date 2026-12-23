@@ -45,12 +45,10 @@ import * as PORTAL from '@/lib/portal';
 import * as PREFS from '@/lib/prefs';
 import * as ROLES from '@/lib/roles';
 import * as PU from '@/lib/portalusers';
-import * as CLIENT_HISTORY from '@/lib/clienthistory';
-import * as JOB_FILES from '@/lib/jobfiles';
 import { client as clientById } from '@/data/db';
 import * as NOTIFICATIONS from '@/lib/notifications';
-import * as WOF from '@/lib/wof';
-import { clockNote, reanchor, seedDrift, seedToday } from '@/data/clock';
+import * as RESEED from '@/lib/reseed';
+import { clockNote, seedDrift, seedToday } from '@/data/clock';
 import { fmtDate } from '@/lib/format';
 import {
   useNotificationsVersion, usePortalUsersVersion, usePrefsVersion, useRolesVersion, useTier,
@@ -461,10 +459,8 @@ function SessionPanel() {
   const [resetting, setResetting] = useState(false);
   const [removing, setRemoving] = useState(false);
 
-  // Re-anchoring rewrites a module-level constant that the seed was already
-  // loaded against, so nothing short of a real page load will show the moved
-  // dates. `navigate` is not enough here.
-  const hardReload = () => window.location.assign(`${import.meta.env.BASE_URL || '/'}`);
+  // Both resets live in lib/reseed and end in a hard page load: the seed was
+  // shifted against a module-level constant, so `navigate` is not enough.
 
   const drift = seedDrift();
   const stale = drift >= 7;
@@ -527,15 +523,7 @@ function SessionPanel() {
             // A reset is a fresh install, so it re-anchors too: reloading a
             // months-old seed against its months-old clock is how you end up
             // back on this page wondering why every job already ended.
-            WOF.reset();
-            ROLES.resetAll();
-            NOTIFICATIONS.resetNotifications();
-            PU.resetPortalUsers();
-            CLIENT_HISTORY.resetClientHistory();
-            JOB_FILES.resetJobFiles();
-            PREFS.reset();
-            reanchor();
-            hardReload();
+            RESEED.resetEverything();
           }}
           message="Every change made in this browser is discarded and the seeded pipeline, team, roles and notifications are reloaded, re-dated to sit around today. Your display and notification preferences go back to their defaults too. Nothing on a server is affected, because there is not one."
         />
@@ -552,16 +540,9 @@ function SessionPanel() {
             // two frames of reference is worse than one stale one. So this is
             // the full reset with a different name on the button — the name
             // that matches the problem people actually arrive with.
-            WOF.reset();
-            ROLES.resetAll();
-            NOTIFICATIONS.resetNotifications();
-            PU.resetPortalUsers();
-            CLIENT_HISTORY.resetClientHistory();
-            JOB_FILES.resetJobFiles();
-            reanchor();
-            hardReload();
+            RESEED.moveSampleDataToToday();
           }}
-          message="The demo jobs move forward in whole weeks, so festivals stay on their Friday and race days stay on their Saturday. Everything you have changed in this browser is discarded in the process — the seed can move or your records can stay, not both. Your display and notification preferences are kept."
+          message={RESEED.MOVE_TO_TODAY_MESSAGE}
         />
       ) : null}
     </>
