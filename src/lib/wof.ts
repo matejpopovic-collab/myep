@@ -5786,6 +5786,35 @@ export function deployments(w: Wof, source?: LineSource): DeploymentView[] {
 }
 
 /**
+ * The kit and services a copy of `view` would bring to a place: whatever is
+ * not already there.
+ *
+ * Two sets of stewards at a car park is a thing somebody might mean. A second
+ * site survey of the same car park is not, and because a copy takes everything
+ * the place holds, one duplicate doubled on every copy after it. More of an
+ * item is its quantity, not another line.
+ */
+export function itemsToCopy(
+  w: Wof,
+  view: DeploymentView,
+  area: string,
+  placeId: string | null,
+): LineItem[] {
+  const there = new Set(
+    (w.lines || [])
+      .filter(
+        (l) =>
+          !l.patternId &&
+          l.placement &&
+          l.placement.area === area &&
+          (l.placement.placeId || null) === (placeId || null),
+      )
+      .map((l) => l.chargeId),
+  );
+  return view.items.filter((l) => !there.has(l.chargeId));
+}
+
+/**
  * Copy a deployment to other places, wholesale.
  *
  * The strongest repetition on a real quote: `06:00-15:00` appears at twelve
@@ -5836,7 +5865,8 @@ export function copyDeploymentToPlaces(
         // The second car park needs the same barriers as the first. Copying
         // the people and leaving the kit would be a block the operator has
         // NOT already checked, which is the one thing this action promises.
-        items: view.items.map((l) => ({
+        // Unless it has them already - see `itemsToCopy`.
+        items: itemsToCopy(w, view, area, placeId).map((l) => ({
           chargeId: l.chargeId,
           qty: l.qty,
           ...(l.subHire ? { subHire: true } : {}),
@@ -6029,7 +6059,6 @@ export function setPatternDays(
   return true;
 }
 
-/** Remove a whole deployment — its patterns and every line hanging off them. */
 /**
  * Replace one deployment with an edited version of itself, in one step.
  *
@@ -6076,30 +6105,100 @@ export function replaceDeployment(
   return made;
 }
 
-export function removeDeployment(w: Wof, key: string, actor: Actor = OPERATOR): number {
-  const view = deployments(w).find((d) => d.key === key);
+/**
+ * Remove a whole deployment — its patterns, every line hanging off them, and
+ * the kit and services placed there.
+ *
+ * `source` limits it to one side of a signed job, so clearing a variation at a
+ * car park can never reach the agreed quote for the same one.
+ */
+export function removeDeployment(
+  w: Wof,
+  key: string,
+  actor: Actor = OPERATOR,
+  source?: LineSource,
+): number {
+  const view = deployments(w, source).find((d) => d.key === key);
   if (!view) return 0;
-  const patIds = new Set(view.columns.map((c) => c.pattern.id));
-  const itemIds = new Set(view.items.map((l) => l.id));
-  const value = view.value;
   // The kit placed here goes with the people. Leaving forty barriers behind on
   // a car park that no longer has a deployment is an orphan nobody would think
   // to look for, and the operator asked for the place to be cleared.
-  const n = view.lines.length + view.items.length;
+  const all = [...view.lines, ...view.items];
+  const gone = new Set(all.map((l) => l.id));
+  const patIds = new Set(view.columns.map((c) => c.pattern.id));
 
-  w.lines = w.lines.filter((l) => !itemIds.has(l.id))
-    .filter((l) => !l.patternId || !patIds.has(l.patternId));
-  w.patterns = (w.patterns || []).filter((p) => !patIds.has(p.id));
-  record(
-    w,
-    {
-      stage: w.stage,
-      note: `Deployment removed: ${view.area} — ${view.placeName} (${countLabel(n, 'line')}, ${money(value)})`,
-    },
-    actor,
+  w.lines = w.lines.filter((l) => !gone.has(l.id));
+  w.patterns = (w.patterns || []).filter(
+    (p) => !patIds.has(p.id) || w.lines.some((l) => l.patternId === p.id),
+  );
+  const what = `${view.area} — ${view.placeName} (${countLabel(all.length, 'line')}, ${money(view.value)})`;
+  record(w, { stage: w.stage, note: `Deployment removed: ${what}` }, actor);
+  // The client's document has to say so too, on whichever side it was sold.
+  [...new Set(all.map((l) => l.source))].forEach((src) =>
+    noteChange(w, src === 'variation' ? 'variation' : 'quote', `Removed ${what}`, actor),
   );
   save();
-  return n;
+  return all.length;
+}
+
+/**
+ * The deployment that loses its last person if this line goes, when it has kit
+ * that would be left behind. Null for every other line.
+ *
+ * The grid only draws places with people on, so such a place vanishes from it
+ * while its kit stays on the quote. Whoever removes the line has to be asked.
+ */
+export function strandsKit(w: Wof, l: LineItem): DeploymentView | null {
+  if (!l.patternId) return null;
+  const view = deployments(w, l.source).find((d) => d.lines.some((x) => x.id === l.id));
+  return view && view.lines.length === 1 && view.items.length ? view : null;
+}
+
+/** Everything that makes two kit or service lines the same line, bar quantity. */
+const sameLineKey = (l: LineItem): string =>
+  l.kind === 'staff' || l.patternId || l.source !== 'quote'
+    ? l.id // people are the grid's, and a variation line carries its own approval
+    : JSON.stringify([
+        l.chargeId, l.description, l.note || '', l.units, l.unitLabel, !!l.duringEvent, !!l.subHire,
+        l.hire ? [l.hire.from, l.hire.to] : null,
+        l.placement ? [l.placement.area, l.placement.placeId || null] : null,
+        l.snap,
+      ]);
+
+/** Lines grouped so identical ones read as one row. Order of first sight. */
+export function groupSameLines(lines: LineItem[]): LineItem[][] {
+  const by = new Map<string, LineItem[]>();
+  lines.forEach((l) => {
+    const k = sameLineKey(l);
+    const g = by.get(k);
+    if (g) g.push(l);
+    else by.set(k, [l]);
+  });
+  return [...by.values()];
+}
+
+/**
+ * Turn identical lines into one line with their quantities added up.
+ *
+ * The total can move: `lineRate` tiers on `qty`, so two lines of 100 may price
+ * differently from one of 200. The note carries the money for that reason.
+ */
+export function mergeLines(w: Wof, ids: string[], actor: Actor = OPERATOR): boolean {
+  const ls = w.lines.filter((l) => ids.includes(l.id));
+  if (ls.length < 2 || groupSameLines(ls).length !== 1) return false;
+  const before = ls.reduce((n, l) => n + lineValue(l), 0);
+  const [keep, ...rest] = ls;
+  const gone = new Set(rest.map((l) => l.id));
+  keep.qty = ls.reduce((n, l) => n + l.qty, 0);
+  syncDerived(w, keep);
+  w.lines = w.lines.filter((l) => !gone.has(l.id));
+  const what =
+    `${keep.description}: ${ls.length} identical lines made one, quantity ${keep.qty} — ` +
+    `${money(before)} → ${money(lineValue(keep))}`;
+  record(w, { stage: w.stage, note: what }, actor);
+  noteChange(w, 'quote', what, actor);
+  save();
+  return true;
 }
 
 export function removeLine(w: Wof, lineId: string, actor: Actor = OPERATOR): boolean {

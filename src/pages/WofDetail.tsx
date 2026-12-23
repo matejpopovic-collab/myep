@@ -88,7 +88,9 @@ type Dialog =
   | { kind: 'eventInfo' }
   | { kind: 'sign' }
   | { kind: 'deposit' }
-  | { kind: 'removeLine'; line: W.LineItem }
+  /** `all`: every identical line the row stands for, when it is more than one. */
+  | { kind: 'removeLine'; line: W.LineItem; all?: W.LineItem[] }
+  | { kind: 'removeDeployment'; deploymentKey: string; source: W.LineSource }
   | { kind: 'hireWindow'; line: W.LineItem }
   | { kind: 'staffingEvent' }
   | { kind: 'quoteApproval'; mode: 'request' | 'approve' | 'refuse'; override?: boolean }
@@ -585,18 +587,97 @@ export default function WofDetailPage() {
         <HireWindowDialog w={w} line={dialog.line} onClose={() => setDialog(null)} />
       ) : null}
       {dialog?.kind === 'removeLine' ? (
-        <ConfirmDestructive
-          title="Remove line"
-          confirmLabel="Remove"
+        <RemoveLineDialog w={w} line={dialog.line} all={dialog.all} onClose={() => setDialog(null)} />
+      ) : null}
+      {dialog?.kind === 'removeDeployment' ? (
+        <RemoveDeploymentDialog
+          w={w}
+          deploymentKey={dialog.deploymentKey}
+          source={dialog.source}
           onClose={() => setDialog(null)}
-          onConfirm={() => {
-            W.removeLine(w, dialog.line.id, ROLES.actingActor());
-            toast('Line removed.');
-          }}
-          message={`Remove “${dialog.line.description}” worth ${money(W.lineValue(dialog.line))} from this WOF?`}
         />
       ) : null}
     </>
+  );
+}
+
+/* ========================================================================== */
+/* REMOVING                                                                   */
+/* ========================================================================== */
+
+/** "4 staff lines and 2 kit and service lines". */
+const deploymentParts = (g: W.DeploymentView) =>
+  [
+    g.lines.length ? countLabel(g.lines.length, 'staff line') : '',
+    g.items.length ? countLabel(g.items.length, 'kit and service line') : '',
+  ]
+    .filter(Boolean)
+    .join(' and ');
+
+export function RemoveLineDialog({
+  w, line, all, onClose,
+}: { w: W.Wof; line: W.LineItem; all?: W.LineItem[]; onClose: () => void }) {
+  const toast = useToast();
+  const lines = all?.length ? all : [line];
+  // The last person at a place takes the place off the grid. Its kit would
+  // stay on the quote with nothing on the grid to say why, so ask.
+  const stranded = W.strandsKit(w, line);
+  const [withKit, setWithKit] = useState(true);
+  return (
+    <ConfirmDestructive
+      title={lines.length > 1 ? 'Remove lines' : 'Remove line'}
+      confirmLabel="Remove"
+      onClose={onClose}
+      onConfirm={() => {
+        if (stranded && withKit) {
+          W.removeDeployment(w, stranded.key, ROLES.actingActor(), line.source);
+          toast(`${stranded.placeName} cleared, with its kit and services.`);
+          return;
+        }
+        lines.forEach((l) => W.removeLine(w, l.id, ROLES.actingActor()));
+        toast(lines.length > 1 ? `${lines.length} lines removed.` : 'Line removed.');
+      }}
+      message={
+        <>
+          Remove {lines.length > 1 ? `all ${lines.length} of ` : ''}“{line.description}” worth{' '}
+          {money(sumValue(lines))} from this WOF?
+          {stranded ? (
+            <label className="well p-3 mt-3 flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={withKit}
+                onChange={(e) => setWithKit(e.target.checked)}
+              />
+              <span>
+                Also remove the {countLabel(stranded.items.length, 'kit and service line')} at {stranded.placeName}{' '}
+                ({money(stranded.itemValue)}). This is the last staff line there.
+              </span>
+            </label>
+          ) : null}
+        </>
+      }
+    />
+  );
+}
+
+export function RemoveDeploymentDialog({
+  w, deploymentKey, source, onClose,
+}: { w: W.Wof; deploymentKey: string; source: W.LineSource; onClose: () => void }) {
+  const toast = useToast();
+  const g = W.deployments(w, source).find((d) => d.key === deploymentKey);
+  if (!g) return null;
+  return (
+    <ConfirmDestructive
+      title="Remove deployment"
+      confirmLabel="Remove deployment"
+      onClose={onClose}
+      onConfirm={() => {
+        W.removeDeployment(w, deploymentKey, ROLES.actingActor(), source);
+        toast(`${g.area} · ${g.placeName} removed.`);
+      }}
+      message={`Remove everything at ${g.area} · ${g.placeName}? That is ${deploymentParts(g)}, worth ${money(g.value)}.`}
+    />
   );
 }
 
@@ -1990,7 +2071,7 @@ function QuoteTab({ w, onDialog }: { w: W.Wof; onDialog: (d: Dialog) => void }) 
       {quoteStaff.length || quote.length ? (
         <QuoteGroupHead
           kind="kit"
-          count={countLabel(quote.length, 'item')}
+          count={countLabel(W.groupSameLines(quote).length, 'item')}
           meta="hired across the whole event"
           total={sumValue(quote)}
           first={!quoteStaff.length}
@@ -2425,6 +2506,17 @@ export function DeploymentTable({
                           <Icon name="copy" decorative className="icon-sm" />
                         </button>
                       ) : null}
+                      {!locked ? (
+                        <button
+                          type="button"
+                          className="icon-btn ml-1"
+                          aria-label={`Remove the deployment at ${g.placeName}`}
+                          title="Remove this deployment, with its kit and services"
+                          onClick={() => onDialog({ kind: 'removeDeployment', deploymentKey: g.key, source })}
+                        >
+                          <Icon name="trash" decorative className="icon-sm" />
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 </Fragment>
@@ -2480,7 +2572,7 @@ export function DeploymentTable({
  * hours, value, and the row's buttons. Fixed, so the day columns can be given
  * exactly what is left - see `DayGridFrame`.
  */
-const QUOTE_TAIL = [64, 68, 92, 56];
+const QUOTE_TAIL = [64, 68, 92, 104];
 
 /**
  * One day of one shift window: on the job, or not.
@@ -2844,6 +2936,13 @@ export function LineTable({
     );
   }
 
+  /* Identical lines are one row with their quantities added up. The first
+     stands for the rest; `all` is every line the row is. */
+  const rows = W.groupSameLines(lines);
+  const all = (l: W.LineItem) => rows.find((g) => g[0].id === l.id) || [l];
+  const merged = (l: W.LineItem) => all(l).length > 1;
+  const mergedHint = 'Combine these identical lines into one first';
+
   const columns: Column<W.LineItem>[] = [
     {
       key: 'kind', label: '', nowrap: true,
@@ -2897,6 +2996,9 @@ export function LineTable({
             ) : null}
           </div>
           {l.note ? <div className="text-[11.5px] text-ink-2 mt-0.5 italic">{l.note}</div> : null}
+          {merged(l) ? (
+            <div className="text-[11.5px] text-ink-2 mt-0.5">Added {all(l).length} times, shown as one row</div>
+          ) : null}
           {/* Not enough of it on the shelf. A FLAG, not a block: quoting is
               speculative and a warehouse constraint that stopped an operator
               pricing a job is how people go back to the spreadsheet. The
@@ -2947,7 +3049,12 @@ export function LineTable({
       // qty is its shift count, derived from the grid, and typing over it
       // would last until the next re-cut. See `W.setQty`.
       key: 'qty', label: 'Qty', align: 'right', nowrap: true,
-      cell: (l) => <QtyField w={w} line={l} editable={!locked && l.kind !== 'staff'} />,
+      cell: (l) =>
+        merged(l) ? (
+          <span className="tabular-nums">{all(l).reduce((n, x) => n + x.qty, 0).toLocaleString()}</span>
+        ) : (
+          <QtyField w={w} line={l} editable={!locked && l.kind !== 'staff'} />
+        ),
     },
     {
       key: 'units', label: 'Units', align: 'right', nowrap: true,
@@ -2977,12 +3084,12 @@ export function LineTable({
     },
     {
       key: 'cost', label: 'Cost', align: 'right', nowrap: true,
-      cell: (l) => <span className="tabular-nums text-ink-3">{money(W.lineCost(l), { pence: false })}</span>,
+      cell: (l) => <span className="tabular-nums text-ink-3">{money(all(l).reduce((n, x) => n + W.lineCost(x), 0), { pence: false })}</span>,
     },
     {
       key: 'value', label: 'Value', align: 'right', nowrap: true,
       cell: (l) => (
-        <span className="tabular-nums font-semibold text-ink">{money(W.lineValue(l), { pence: false })}</span>
+        <span className="tabular-nums font-semibold text-ink">{money(sumValue(all(l)), { pence: false })}</span>
       ),
     },
     {
@@ -2991,10 +3098,23 @@ export function LineTable({
         <MenuButton
           label={`Actions for ${l.description}`}
           items={[
+            ...(merged(l)
+              ? [
+                  {
+                    label: `Combine ${all(l).length} lines into one`, icon: 'layers',
+                    disabled: locked || !!quoteDenial,
+                    hint: lockHint || 'One line with the quantities added up, which you can then edit',
+                    onSelect: () => {
+                      if (W.mergeLines(w, all(l).map((x) => x.id), ROLES.actingActor()))
+                        toast('Combined into one line. You can now change its quantity.', { tone: 'info' });
+                    },
+                  },
+                ]
+              : []),
             {
               label: 'Re-price to current rate card', icon: 'refresh',
-              disabled: locked || !!quoteDenial || !W.lineIsStale(l),
-              hint: lockHint || (W.lineIsStale(l)
+              disabled: locked || !!quoteDenial || merged(l) || !W.lineIsStale(l),
+              hint: lockHint || (merged(l) ? mergedHint : W.lineIsStale(l)
                 ? 'The rate card has moved since this line was priced'
                 : 'This line is already on the current rate'),
               onSelect: () => {
@@ -3011,8 +3131,8 @@ export function LineTable({
                   {
                     label: l.hire ? 'Change hire window' : 'Narrow the hire window',
                     icon: 'calendar',
-                    disabled: locked || !!quoteDenial,
-                    hint: lockHint || (l.hire
+                    disabled: locked || !!quoteDenial || merged(l),
+                    hint: lockHint || (merged(l) ? mergedHint : l.hire
                       ? `Out on days ${W.hireWindow(w, l).from}–${W.hireWindow(w, l).to} of ${W.hireWindow(w, l).days}`
                       : 'Out for the whole job. Narrow it if the item is only wanted on some days.'),
                     onSelect: () => onDialog({ kind: 'hireWindow', line: l }),
@@ -3020,8 +3140,8 @@ export function LineTable({
                   {
                     label: l.subHire ? 'Back onto EP stock' : 'Mark as sub-hire',
                     icon: 'externalLink',
-                    disabled: locked || !!quoteDenial,
-                    hint: lockHint || (l.subHire
+                    disabled: locked || !!quoteDenial || merged(l),
+                    hint: lockHint || (merged(l) ? mergedHint : l.subHire
                       ? 'Draw this from EP’s own stock again'
                       : 'Supplied by a third party — draws no EP stock and can never be short'),
                     onSelect: () => {
@@ -3038,10 +3158,10 @@ export function LineTable({
               : []),
             '-',
             {
-              label: 'Remove line', icon: 'trash', danger: true,
+              label: merged(l) ? `Remove all ${all(l).length} lines` : 'Remove line', icon: 'trash', danger: true,
               disabled: locked || !!quoteDenial,
               hint: lockHint || undefined,
-              onSelect: () => onDialog({ kind: 'removeLine', line: l }),
+              onSelect: () => onDialog({ kind: 'removeLine', line: l, all: all(l) }),
             },
           ]}
         />
@@ -3054,10 +3174,10 @@ export function LineTable({
       {head}
       <DataTable
         columns={columns}
-        rows={lines}
+        rows={rows.map((g) => g[0])}
         rowKey={(l) => l.id}
         footer={{
-          description: `${lines.length} line${lines.length === 1 ? '' : 's'}`,
+          description: `${rows.length} line${rows.length === 1 ? '' : 's'}`,
           cost: money(lines.reduce((s, l) => s + W.lineCost(l), 0), { pence: false }),
           value: money(lines.reduce((s, l) => s + W.lineValue(l), 0), { pence: false }),
         }}

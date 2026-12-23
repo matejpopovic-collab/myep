@@ -1971,6 +1971,57 @@ ok('  · keeping one whole needs the approver’s permission', /canKeepLong = RO
 ok('  · and a reason reaches the spec', /keepLong: keep\[id\]/.test(dlg));
 }
 
+/* ------------------------------------------------ kit does not pile up --- */
+{
+  const j = W.create({ title: 'KIT PILE TESTER', start: '2026-09-01T06:00:00', end: '2026-09-02T23:00:00' });
+  const a = W.addPlace(j, 'Place A');
+  const b = W.addPlace(j, 'Place B');
+  const base = (placeId) => ({
+    area: 'North', placeId,
+    columns: [{ shiftPatternId: 'sp-short', days: [1, 2] }],
+    cells: [{ shiftPatternId: 'sp-short', chargeId: 'ch-st-carpark', perDay: [2, 2] }],
+    items: [{ chargeId: 'ch-kit-radio', qty: 6 }],
+  });
+  const at = (id) => W.deployments(j).find((d) => d.placeId === id);
+  W.addDeployment(j, base(a.id));
+  W.copyDeploymentToPlaces(j, at(a.id).key, [b.id]);
+  ok('copying to an empty place brings the kit', at(b.id).items.length === 1);
+  const again = W.copyDeploymentToPlaces(j, at(a.id).key, [b.id]);
+  ok('copying there again adds staff but not a second set of kit',
+     at(b.id).items.length === 1 && again.length === 1 && again[0].kind === 'staff');
+  W.copyDeploymentToPlaces(j, at(b.id).key, [a.id]);
+  ok('  · nor does copying it back', at(a.id).items.length === 1);
+  W.copyDeploymentToPlaces(j, at(a.id).key, [a.id], undefined, 'South');
+  ok('  · the same place in another area is a different spot, and does get it',
+     j.lines.filter((l) => l.kind === 'kit').length === 3);
+
+  const [first, second] = at(b.id).lines;
+  ok('with other staff still there, removing one strands nothing', W.strandsKit(j, first) === null);
+  W.removeLine(j, first.id);
+  ok('the last staff line at a place with kit is the one to ask about',
+     W.strandsKit(j, second)?.placeId === b.id);
+  const pend = (j.quotePending || []).length;
+  const removed = W.removeDeployment(j, at(b.id).key, undefined, 'quote');
+  ok('removing the deployment clears staff and kit', removed === 2 && !at(b.id));
+  ok('  · and the next quote document says so', j.quotePending.length === pend + 1);
+
+  const other = W.removeDeployment(j, at(a.id).key, undefined, 'variation');
+  ok('  · asked for the variation side, it leaves the quote alone', other === 0 && !!at(a.id));
+
+  // Duplicates an older copy left behind: the builder can still add a second set.
+  W.addDeployment(j, base(a.id));
+  const kit = at(a.id).items;
+  ok('identical kit lines read as one group', kit.length === 2 && W.groupSameLines(kit).length === 1);
+  ok('  · a different hire window does not',
+     W.groupSameLines([kit[0], { ...kit[1], hire: { from: 1, to: 1 } }]).length === 2);
+  ok('  · nor does a variation, which has its own approval',
+     W.groupSameLines(kit.map((l) => ({ ...l, source: 'variation' }))).length === 2);
+  ok('  · unlike lines are refused',
+     W.mergeLines(j, [kit[0].id, at(a.id).lines[0].id]) === false);
+  ok('combining them leaves one line with both quantities',
+     W.mergeLines(j, kit.map((l) => l.id)) && at(a.id).items.length === 1 && at(a.id).items[0].qty === 12);
+}
+
 /* ---------------------------------------------------------------------- */
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

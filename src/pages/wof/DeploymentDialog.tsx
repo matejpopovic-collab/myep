@@ -1827,19 +1827,29 @@ export function CopyDeploymentDialog({
     ...(sourcePlace ? [] : [{ id: '', name: view.placeName }]),
     ...(w.places || []),
   ].filter((pl) => !(sameArea && pl.id === sourcePlace));
-  const here = (placeId: string) =>
-    all.some((d) => d.area === toArea && (d.placeId || '') === placeId && (d.lines.length || d.items.length));
+  const here = (placeId: string) => all.find((d) => d.area === toArea && (d.placeId || '') === placeId);
 
   const typedPlace = newPlace.trim() ? (w.places || []).find((pl) => same(pl.name, newPlace)) : undefined;
   const typedIsSource = sameArea && !!typedPlace && typedPlace.id === sourcePlace;
   const ticked = places.filter((pl) => picked.includes(pl.id));
-  const names = [
-    ...ticked.map((pl) => pl.name),
+  /* Kit the place already has is not copied again, so each target is worth
+     what it will really gain. */
+  const target = (name: string, placeId: string | null) => {
+    const items = toArea ? W.itemsToCopy(w, view, toArea, placeId) : view.items;
+    return {
+      name,
+      skipped: view.items.length - items.length,
+      value: view.staffValue + items.reduce((n, l) => n + W.lineValue(l), 0),
+    };
+  };
+  const targets = [
+    ...ticked.map((pl) => target(pl.name, pl.id || null)),
     ...(newPlace.trim() && !typedIsSource && !ticked.some((pl) => pl.id === typedPlace?.id)
-      ? [typedPlace?.name ?? newPlace.trim()]
+      ? [typedPlace ? target(typedPlace.name, typedPlace.id) : { name: newPlace.trim(), skipped: 0, value: view.value }]
       : []),
   ];
-  const total = names.length * view.value;
+  const names = targets.map((t) => t.name);
+  const total = targets.reduce((n, t) => n + t.value, 0);
 
   const toggle = (id: string) =>
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -1954,7 +1964,9 @@ export function CopyDeploymentDialog({
                 <input type="checkbox" checked={picked.includes(pl.id)} onChange={() => toggle(pl.id)} />
                 <span className="flex-1 min-w-0 text-[13.5px] text-ink break-words">{pl.name}</span>
                 {here(pl.id) ? (
-                  <span className="text-[12px] text-ink-3 text-right">already has a deployment, adds to it</span>
+                  <span className="text-[12px] text-ink-3 text-right">
+                    {here(pl.id)!.lines.length ? 'already has staff, adds to them' : 'already has kit'}
+                  </span>
                 ) : null}
               </label>
             ))}
@@ -1972,9 +1984,15 @@ export function CopyDeploymentDialog({
       {names.length && toArea ? (
         <div className="well p-3 mt-4" aria-live="polite">
           <div className="text-[12px] text-ink-3 mb-1">Will be added to the quote as</div>
-          {names.map((n) => (
-            <div key={n} className="text-[13px] text-ink break-words">
-              {toArea} <span className="text-ink-3">›</span> <strong>{n}</strong>
+          {targets.map((t) => (
+            <div key={t.name} className="text-[13px] text-ink break-words">
+              {toArea} <span className="text-ink-3">›</span> <strong>{t.name}</strong>
+              {t.skipped ? (
+                <div className="text-[12px] text-ink-2">
+                  {t.skipped === view.items.length ? 'Staff only: its' : 'Some'} kit and services are already there
+                  and will not be copied again.
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
