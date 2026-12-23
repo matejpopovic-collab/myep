@@ -73,6 +73,9 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
   // one back.
   const [jobCode, setJobCode] = useState('');
   const [codeEdited, setCodeEdited] = useState(false);
+  // Whether somebody picked the client themselves, rather than it being the
+  // form's default or having come with the entry in Start from.
+  const [clientChosen, setClientChosen] = useState(false);
   const [clientId, setClientId] = useState(CLIENTS.find((c) => c.status === 'active')!.id);
   // Job type decides the document checklist, deposit default and payment
   // terms, and cannot be changed once the WOF is raised — so it is chosen
@@ -104,19 +107,23 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
 
   const jt = jobType(jobTypeId);
 
-  // The event picker answers to the client: it is chosen first, and the list
-  // narrows to that account. Two kinds of entry, kept apart because they do
-  // different things —
+  // The picker comes first and offers every client's work; picking an entry sets
+  // the client. Choosing a client by hand narrows the list to that account.
+  // Two kinds of entry, kept apart because they do different things —
   //   · SCHEDULED events with no WOF yet. Picking one LINKS the WOF to the
   //     schedule entry and takes its dates (the bidirectional link above).
-  //   · PREVIOUS jobs already raised for this client. Picking one COPIES the
+  //   · PREVIOUS jobs already raised. Picking one COPIES the
   //     job's details (name, type, venue, meeting point, manager) as a starting
   //     point, but not its dates or job code — it is a new job, not a re-run of
   //     the old one, and it is not linked to anything.
-  const clientOrphans = orphans.filter((r) => r.clientId === clientId);
+  const offered = (r: W.CalendarRow) =>
+    clientChosen ? r.clientId === clientId : clientById(r.clientId)?.status === 'active';
+  const clientOrphans = orphans.filter(offered);
   const clientPrevious = rows
-    .filter((r) => r.wof && r.clientId === clientId)
+    .filter((r) => r.wof && offered(r))
     .sort((a, b) => +new Date(b.start) - +new Date(a.start));
+  // Named only while the list spans clients; once narrowed it would repeat.
+  const who = (r: W.CalendarRow) => (clientChosen ? '' : ` · ${clientById(r.clientId)?.name ?? ''}`);
   const overdueCount = clientOrphans.filter((r) => r.wofOverdue).length;
   // One select, two sources — the value carries which one it came from.
   const pickValue = scheduleId ? `s:${scheduleId}` : copiedFrom ? `w:${copiedFrom}` : '';
@@ -132,6 +139,7 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
   const dateError = start && end && new Date(end) <= new Date(start) ? 'The end must be after the start.' : null;
 
   const pickClient = (id: string) => {
+    setClientChosen(true);
     setClientId(id);
     setServiceIds([...(clientById(id)?.serviceTypes || [])]);
     // The list now belongs to another account, so whatever was picked from the
@@ -153,6 +161,7 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
     const w = r.wof!;
     setCopiedFrom(wofId);
     setBringDeployments(true);
+    setClientId(w.clientId);
     setTitle(w.title);
     setJobTypeId(w.jobTypeId);
     setDepartment(w.departmentId || W.defaultDepartment(w.jobTypeId));
@@ -175,6 +184,8 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
     setScheduleId(id);
     const r = orphans.find((o) => o.scheduleId === id);
     if (!r) return;
+    setClientId(r.clientId);
+    setServiceIds([...(clientById(r.clientId)?.serviceTypes || [])]);
     setTitle(r.name);
     setJobTypeId(r.type);
     setDepartment(W.defaultDepartment(r.type));
@@ -273,6 +284,70 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="space-y-4">
+        {/* First, because it fills in everything below it, the client included. */}
+        <div>
+          <label htmlFor="wof-start-from" className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+            Start from
+          </label>
+          <select
+            id="wof-start-from"
+            className="field"
+            value={pickValue}
+            disabled={!clientOrphans.length && !clientPrevious.length}
+            onChange={(e) => pickEvent(e.target.value)}
+          >
+            <option value="">
+              {clientOrphans.length || clientPrevious.length
+                ? '— start from a blank WOF —'
+                : '— no events for this client yet —'}
+            </option>
+            {clientOrphans.length ? (
+              <optgroup label="Scheduled — no WOF yet">
+                {clientOrphans.map((r) => (
+                  <option key={r.scheduleId!} value={`s:${r.scheduleId}`}>
+                    {r.name}{who(r)} · {fmtDate(r.start)}
+                    {r.wofOverdue ? ' · WOF OVERDUE' : ''}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {clientPrevious.length ? (
+              <optgroup label="Previous jobs — copy details and deployments">
+                {clientPrevious.map((r) => (
+                  <option key={r.wof!.id} value={`w:${r.wof!.id}`}>
+                    {r.name}{who(r)} · {fmtDate(r.start)} · {r.wof!.jobCode}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+          </select>
+          <p className="text-[11.5px] text-ink-3 mt-1.5">
+            {copiedFrom
+              ? 'Copied from a previous job — set the dates for this one. The job code is new.'
+              : scheduleId
+                ? 'Linked to the scheduled event — the form is filled from it.'
+                : clientOrphans.length || clientPrevious.length
+                  ? `A scheduled event fills the whole form; a previous job copies its details and deployments but not its dates.${overdueCount ? ` ${overdueCount} scheduled ${overdueCount === 1 ? 'is' : 'are'} past the lead time on ${overdueCount === 1 ? 'its' : 'their'} trigger rule.` : ''}`
+                  : 'Nothing scheduled or raised for this client yet — start from a blank WOF.'}
+          </p>
+          {copySource && copyBlocks.length ? (
+            <label className="flex items-start gap-2.5 mt-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={bringDeployments}
+                onChange={(e) => setBringDeployments(e.target.checked)}
+              />
+              <span className="text-[12.5px] text-ink-2 leading-snug">
+                <span className="text-ink font-medium">Bring its deployments across</span> —{' '}
+                {countLabel(copyBlocks.length, 'deployment')}, {countLabel(copyLines, 'line')}: areas, shift patterns,
+                roles, headcounts and kit. Days follow their phase onto this job&rsquo;s dates; prices come from
+                today&rsquo;s rate card.
+              </span>
+            </label>
+          ) : null}
+        </div>
+
         {/* Event info ---------------------------------------------------- */}
         <div className="grid grid-cols-3 gap-3">
           <label className="block col-span-2">
@@ -344,69 +419,6 @@ export function NewWofDialog({ onClose }: { onClose: () => void }) {
               ))}
             </select>
           </label>
-        </div>
-
-        <div>
-          <label htmlFor="wof-start-from" className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
-            Start from
-          </label>
-          <select
-            id="wof-start-from"
-            className="field"
-            value={pickValue}
-            disabled={!clientOrphans.length && !clientPrevious.length}
-            onChange={(e) => pickEvent(e.target.value)}
-          >
-            <option value="">
-              {clientOrphans.length || clientPrevious.length
-                ? '— start from a blank WOF —'
-                : '— no events for this client yet —'}
-            </option>
-            {clientOrphans.length ? (
-              <optgroup label="Scheduled — no WOF yet">
-                {clientOrphans.map((r) => (
-                  <option key={r.scheduleId!} value={`s:${r.scheduleId}`}>
-                    {r.name} · {fmtDate(r.start)}
-                    {r.wofOverdue ? ' · WOF OVERDUE' : ''}
-                  </option>
-                ))}
-              </optgroup>
-            ) : null}
-            {clientPrevious.length ? (
-              <optgroup label="Previous jobs — copy details and deployments">
-                {clientPrevious.map((r) => (
-                  <option key={r.wof!.id} value={`w:${r.wof!.id}`}>
-                    {r.name} · {fmtDate(r.start)} · {r.wof!.jobCode}
-                  </option>
-                ))}
-              </optgroup>
-            ) : null}
-          </select>
-          <p className="text-[11.5px] text-ink-3 mt-1.5">
-            {copiedFrom
-              ? 'Copied from a previous job — set the dates for this one. The job code is new.'
-              : scheduleId
-                ? 'Linked to the scheduled event — the form is filled from it.'
-                : clientOrphans.length || clientPrevious.length
-                  ? `A scheduled event fills the whole form; a previous job copies its details and deployments but not its dates.${overdueCount ? ` ${overdueCount} scheduled ${overdueCount === 1 ? 'is' : 'are'} past the lead time on ${overdueCount === 1 ? 'its' : 'their'} trigger rule.` : ''}`
-                  : 'Nothing scheduled or raised for this client yet — start from a blank WOF.'}
-          </p>
-          {copySource && copyBlocks.length ? (
-            <label className="flex items-start gap-2.5 mt-2">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={bringDeployments}
-                onChange={(e) => setBringDeployments(e.target.checked)}
-              />
-              <span className="text-[12.5px] text-ink-2 leading-snug">
-                <span className="text-ink font-medium">Bring its deployments across</span> —{' '}
-                {countLabel(copyBlocks.length, 'deployment')}, {countLabel(copyLines, 'line')}: areas, shift patterns,
-                roles, headcounts and kit. Days follow their phase onto this job&rsquo;s dates; prices come from
-                today&rsquo;s rate card.
-              </span>
-            </label>
-          ) : null}
         </div>
 
         <div>
