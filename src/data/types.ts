@@ -288,7 +288,16 @@ export interface DayEntry {
 
 /* --------------------------------------------------------------- events --- */
 
-export type ConfirmationState = 'confirmed' | 'awaiting' | 'declined';
+/**
+ * Where one person stands on one shift. Only `confirmed` counts as filled.
+ *
+ *   standby   — held in reserve; keeps the day free for us, fills nothing
+ *   declined  — the worker's own no. `declinedFrom` tells a refusal from a drop-out
+ *   cancelled — our decision, so it never counts against the worker
+ *   no-show   — the shift started and they were not there
+ */
+export type ConfirmationState =
+  | 'confirmed' | 'awaiting' | 'standby' | 'declined' | 'cancelled' | 'no-show';
 export type AssignmentStatus = 'invited' | 'accepted' | 'declined';
 export type CheckInState = 'pending' | 'approved' | null;
 
@@ -313,7 +322,14 @@ export interface Assignment {
    * old behaviour rather than returning a pile of historic declines to
    * everybody's open jobs at once.
    */
-  declinedFrom?: Exclude<ConfirmationState, 'declined'>;
+  declinedFrom?: 'confirmed' | 'awaiting';
+
+  /**
+   * The journey in, on the day. `asked` when a reminder went out, `yes` once
+   * they are on their way, whether they said so themselves or told the office.
+   */
+  onRoute?: 'asked' | 'yes' | null;
+  onRouteAt?: string;
 
   /*
      `Sheet25`'s "Job Cancellations" log, absorbed rather than rebuilt.
@@ -453,6 +469,20 @@ export interface EpEvent {
    * `setScaleOverride` in `lib/events.ts`, the sole writer.
    */
   scaleOverride?: string | null;
+  /** What the team recorded after the job. Absent until somebody writes one. */
+  debrief?: EventDebrief | null;
+}
+
+/** The five questions the live system's Event Debrief form asks. */
+export interface EventDebrief {
+  /** Kit or services sent beyond what was booked. */
+  extras: string;
+  scheduleChanges: string;
+  charges: string;
+  overall: string;
+  client: string;
+  savedAt: string;
+  savedBy: string;
 }
 
 /* ------------------------------------------------------------ check-ins --- */

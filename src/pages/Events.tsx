@@ -187,7 +187,7 @@ export default function EventsPage() {
   return (
     <>
       <PageHeader
-        title="Events"
+        title="Staffing"
         subtitle="Every booking in the selected window, ordered by how urgently it needs staff."
         actions={
           <>

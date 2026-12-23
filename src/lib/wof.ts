@@ -2806,7 +2806,11 @@ export function ensureStaffingEvent(
       w,
       {
         stage: w.stage,
-        note: `Linked to staffing event "${ev.name}" — it now shows as a confirmed booking in the client portal`,
+        // The portal lists a booking from order onwards, so only say it is
+        // there when it is. A WOF raised from the calendar links on day one.
+        note: atLeast(w, 'order')
+          ? `Linked to staffing event "${ev.name}" — it now shows as a confirmed booking in the client portal`
+          : `Linked to staffing event "${ev.name}"`,
       },
       actor,
     );
@@ -8824,7 +8828,9 @@ export function deletable(w: Wof | null | undefined): Deletable {
   const destroys: string[] = [];
   const ev = w.eventId ? eventById(w.eventId) : null;
 
-  if (ev) {
+  if (ev && !ownsEvent(w)) {
+    destroys.push(`The link to the staffing event "${ev.name}" — the event, its shifts and its staff all stay`);
+  } else if (ev) {
     const splits = ev.shifts.reduce((n, sh) => n + sh.splits.length, 0);
     const assigned = ev.shifts.reduce(
       (n, sh) => n + sh.splits.reduce((m, sp) => m + (sp.assignments || []).length, 0),
@@ -8854,6 +8860,14 @@ export function deletable(w: Wof | null | undefined): Deletable {
 }
 
 /**
+ * Did this WOF create its event, or was it linked to one that already existed?
+ *
+ * An event built by hand and rostered before anybody raised the paperwork does
+ * not exist "because of" the WOF, so deleting the WOF must not take it away.
+ */
+const ownsEvent = (w: Wof): boolean => String(w.eventId || '').startsWith('ev-wof-');
+
+/**
  * Delete a WOF and everything that only existed because of it.
  *
  * Order matters. The event goes first, because attendance and applications are
@@ -8864,7 +8878,7 @@ export function deletable(w: Wof | null | undefined): Deletable {
 export function remove(w: Wof | null | undefined): boolean {
   if (!w || !deletable(w).ok) return false;
 
-  if (w.eventId) {
+  if (w.eventId && ownsEvent(w)) {
     const evId = w.eventId;
 
     // Settled hours for the event. Kept in the shared seed array, so they are
@@ -9609,7 +9623,12 @@ export interface CalendarRow {
   value: number | null;
 }
 
-/** Every calendar row: known events, with or without a WOF. */
+/**
+ * Every calendar row: known events, with or without a WOF.
+ *
+ * Three sources, each job once: the schedule register, WOFs raised without a
+ * register entry, and staffing events nobody has raised a WOF for.
+ */
 export function calendarRows(): CalendarRow[] {
   const rows: CalendarRow[] = EVENT_SCHEDULE.map((s) => {
     const w = (s.wofId ? byId(s.wofId) : bySchedule(s.id)) || null;
@@ -9643,13 +9662,30 @@ export function calendarRows(): CalendarRow[] {
   });
   // WOFs raised without a schedule entry still belong on the calendar.
   WOFS.filter((w) => !w.scheduleId).forEach((w) => {
+    const ev = w.eventId ? eventById(w.eventId) || null : null;
     rows.push({
       scheduleId: null, schedule: null, wof: w,
-      event: w.eventId ? eventById(w.eventId) || null : null,
+      event: ev,
       name: w.title, clientId: w.clientId, venue: w.venue, type: w.jobTypeId,
       start: w.start, end: w.end, ownerId: w.ownerId,
-      status: calendarStatus(w), coverage: null, docs: docState(w),
+      status: calendarStatus(w), coverage: ev ? eventCoverage(ev) : null, docs: docState(w),
       wofDueBy: null, wofOverdue: false, value: contractValue(w),
+    });
+  });
+  // Events built straight in Staffing. They are real work with people on them,
+  // and with no register entry and no WOF nothing above would show them — which
+  // hid exactly the jobs whose paperwork is missing.
+  const claimed = new Set(WOFS.map((w) => w.eventId).filter(Boolean));
+  EVENTS.filter((ev) => !claimed.has(ev.id)).forEach((ev) => {
+    // No register entry means no recorded scheduling date, so the 30 days are
+    // counted back from the event itself. A finished event is not chased.
+    const wofDueBy = WINDOW.wofDueBy({ start: ev.start, leadDays: WINDOW.WOF_WINDOW_DAYS });
+    rows.push({
+      scheduleId: null, schedule: null, wof: null, event: ev,
+      name: ev.name, clientId: ev.clientId, venue: ev.locations[0]?.name || '', type: '',
+      start: ev.start, end: ev.end, ownerId: '',
+      status: calendarStatus(null), coverage: eventCoverage(ev), docs: null,
+      wofDueBy, wofOverdue: new Date(wofDueBy) < NOW && new Date(ev.end) >= NOW, value: null,
     });
   });
   return rows.sort((a, b) => +new Date(a.start) - +new Date(b.start));

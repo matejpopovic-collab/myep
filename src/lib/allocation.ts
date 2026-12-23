@@ -38,6 +38,7 @@ import * as W from './wof';
 import * as EVT from './events';
 import * as NOTIFY from './notifications';
 import { countLabel } from './format';
+import { isOn } from './coverage';
 
 /* ------------------------------------------------------------------ pools */
 
@@ -214,7 +215,7 @@ export function view(w: W.Wof): AllocationView {
     const total = sumPools(pools);
     const inForce = released ? split.required : null;
     const inForcePools = released ? split.pools || null : null;
-    const onIt = split.assignments.filter((x) => x.confirmation !== 'declined').length;
+    const onIt = split.assignments.filter((x) => isOn(x) && x.confirmation !== 'standby').length;
     const loc = split.locationId ? ev!.locations.find((l) => l.id === split.locationId) : null;
     return {
       splitId: split.id,
@@ -617,7 +618,7 @@ export const describePools = fmtPools;
 export function filledByPool(split: Split, employeeOffice: (id: string) => string | undefined): Map<string, number> {
   const out = new Map<string, number>();
   split.assignments
-    .filter((x) => x.confirmation !== 'declined')
+    .filter((x) => isOn(x) && x.confirmation !== 'standby')
     .forEach((x) => {
       const office = employeeOffice(x.employeeId) || '';
       const pool = (split.pools || []).find((p) => inPool(office, p.pool))?.pool || 'Other';

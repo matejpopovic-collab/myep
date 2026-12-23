@@ -86,6 +86,8 @@ interface Journal {
   decisions: Record<string, Decision>;
   /** Attendance rows written by an approval here, rather than shipped in seed. */
   attendance: AttendanceRow[];
+  /** Check-ins taken on the day in this browser, rather than shipped in seed. */
+  clocks: CheckIn[];
   /** Post-approval corrections, oldest first, keyed by attendance row id. */
   amendments: Record<string, Amendment[]>;
 }
@@ -109,7 +111,7 @@ export interface Amendment {
   to: TimesheetFigures;
 }
 
-const empty = (): Journal => ({ v: 1, shift: SHIFT_DAYS, decisions: {}, attendance: [], amendments: {} });
+const empty = (): Journal => ({ v: 1, shift: SHIFT_DAYS, decisions: {}, attendance: [], clocks: [], amendments: {} });
 
 function read(): Journal {
   try {
@@ -120,6 +122,7 @@ function read(): Journal {
       shift: SHIFT_DAYS,
       decisions: raw.decisions && typeof raw.decisions === 'object' ? raw.decisions : {},
       attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
+      clocks: Array.isArray(raw.clocks) ? raw.clocks : [],
       amendments: raw.amendments && typeof raw.amendments === 'object' ? raw.amendments : {},
     };
   } catch {
@@ -140,6 +143,9 @@ function write(): void {
 
 /** Replay saved attendance into the live array so payroll totals include it. */
 function apply(): void {
+  journal.clocks.forEach((c) => {
+    if (!CHECK_INS.some((x) => x.id === c.id)) CHECK_INS.push(c);
+  });
   journal.attendance.forEach((row) => {
     if (!ATTENDANCE.some((a) => a.id === row.id)) ATTENDANCE.push(row);
   });
@@ -155,11 +161,68 @@ apply();
 
 /* -------------------------------------------------------------- selectors */
 
+/** Hours after a shift's end before a missing clock-out stops being "still here". */
+const FORGOTTEN_AFTER_H = 4;
+
+/**
+ * Checked in on the day and not out yet. Somebody still working has no hours to
+ * approve, so they stay out of the queue — until the shift is long over, when
+ * the missing clock-out is itself the thing that needs a decision.
+ */
+export const stillOnSite = (c: CheckIn): boolean =>
+  journal.clocks.some((x) => x.id === c.id) &&
+  !!c.actualIn &&
+  !c.actualOut &&
+  Date.now() < +new Date(c.scheduledOut) + FORGOTTEN_AFTER_H * 3_600_000;
+
 /** Check-ins still waiting on a decision. */
 export function pending(eventId?: string): CheckIn[] {
   return CHECK_INS.filter(
-    (c) => !journal.decisions[c.id] && (!eventId || c.eventId === eventId),
-  );
+    (c) => !journal.decisions[c.id] && (!eventId || c.eventId === eventId) && !stillOnSite(c),
+  ).map((c) => (c.actualIn && !c.actualOut && !c.flag ? { ...c, flag: 'No clock-out recorded' } : c));
+}
+
+/* ------------------------------------------------------------- on the day */
+
+/** This person's check-in for this shift, whatever has been decided about it. */
+export const clockFor = (eventId: string, shiftId: string, employeeId: string): CheckIn | null =>
+  CHECK_INS.find(
+    (c) => c.eventId === eventId && c.shiftId === shiftId && c.employeeId === employeeId,
+  ) || null;
+
+/** Add or replace a check-in taken on the day. Seeded and settled rows are refused. */
+export function saveClock(row: CheckIn): boolean {
+  if (journal.decisions[row.id]) return false;
+  const mine = journal.clocks.findIndex((c) => c.id === row.id);
+  const live = CHECK_INS.findIndex((c) => c.id === row.id);
+  if (live >= 0 && mine < 0) return false;
+  if (mine >= 0) journal.clocks[mine] = row;
+  else journal.clocks.push(row);
+  if (live >= 0) CHECK_INS[live] = row;
+  else CHECK_INS.push(row);
+  write();
+  return true;
+}
+
+/** Take back a check-in that has not been decided on yet. */
+export function dropClock(id: string): boolean {
+  if (journal.decisions[id] || !journal.clocks.some((c) => c.id === id)) return false;
+  journal.clocks = journal.clocks.filter((c) => c.id !== id);
+  const i = CHECK_INS.findIndex((c) => c.id === id);
+  if (i >= 0) CHECK_INS.splice(i, 1);
+  write();
+  return true;
+}
+
+/** What was taken on the day for these people, so an undo can put it back. */
+export const clocksOf = (eventId: string, employeeIds: string[]): CheckIn[] =>
+  journal.clocks
+    .filter((c) => c.eventId === eventId && employeeIds.includes(c.employeeId))
+    .map((c) => ({ ...c }));
+
+export function restoreClocks(eventId: string, employeeIds: string[], rows: CheckIn[]): void {
+  clocksOf(eventId, employeeIds).forEach((c) => dropClock(c.id));
+  rows.forEach(saveClock);
 }
 
 export const pendingCount = (eventId?: string): number => pending(eventId).length;
@@ -245,7 +308,8 @@ export function approve(id: string, opts: ApproveOptions = {}): ApproveResult {
   // Keep the staffing side in step. Somebody whose timesheet is approved plainly
   // worked the shift, so an assignment still reading "awaiting confirmation" is
   // a contradiction the operator would have to resolve by hand.
-  EVENTS.approveCheckIn(c.eventId, c.employeeId);
+  // Not for a no-show, who by definition did not.
+  if (actualIn) EVENTS.approveCheckIn(c.eventId, c.employeeId, c.shiftId);
 
   write();
   return { ok: true, hours, outcome, row };
@@ -274,7 +338,7 @@ export function reject(id: string, note: string, by?: string): boolean {
     note: note || 'Rejected without a reason given.',
   };
   // No attendance row: a rejected check-in is explicitly not a payable hour.
-  EVENTS.rejectCheckIn(c.eventId, c.employeeId, note);
+  EVENTS.rejectCheckIn(c.eventId, c.employeeId, note, c.shiftId);
   write();
   return true;
 }
@@ -328,6 +392,10 @@ export function resetCheckIns(): void {
   Object.entries(journal.amendments).forEach(([rowId, log]) => {
     const row = ATTENDANCE.find((a) => a.id === rowId);
     if (row && log[0]) Object.assign(row, log[0].from);
+  });
+  journal.clocks.forEach((c) => {
+    const i = CHECK_INS.findIndex((x) => x.id === c.id);
+    if (i >= 0) CHECK_INS.splice(i, 1);
   });
   journal = empty();
   try {

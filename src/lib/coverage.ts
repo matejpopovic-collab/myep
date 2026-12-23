@@ -12,7 +12,7 @@
    ========================================================================== */
 
 import { NOW } from '@/data/db';
-import type { EpEvent, Shift, Split, Tone } from '@/data/types';
+import type { Assignment, EpEvent, Shift, Split, Tone } from '@/data/types';
 import { dayDiff, timing } from './format';
 
 export interface Coverage {
@@ -24,6 +24,16 @@ export interface Coverage {
 }
 
 const EMPTY: Coverage = { required: 0, assigned: 0, filled: 0, awaiting: 0, gap: 0 };
+
+/**
+ * Is this person still on the shift, or held for it?
+ *
+ * The question every clash check, pool count and "upcoming shifts" list is
+ * really asking. It used to be spelled `!== 'declined'` in each of them, which
+ * would have kept somebody we had cancelled, or who never turned up, on the rota.
+ */
+export const isOn = (a: Pick<Assignment, 'confirmation'>): boolean =>
+  a.confirmation === 'confirmed' || a.confirmation === 'awaiting' || a.confirmation === 'standby';
 
 /** Coverage for one split. filled = confirmed assignments. */
 export function splitCoverage(sp: Split): Coverage {

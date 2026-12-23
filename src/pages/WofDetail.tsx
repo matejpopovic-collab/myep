@@ -17,7 +17,7 @@
    ========================================================================== */
 
 import { Fragment, useRef, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Icon } from '@/components/Icon';
 import {
   DayGridCols, DayGridFrame, DayGridHead, dayName, dayRule, gridDays, phaseBg, tailCell, type GridDay,
@@ -185,6 +185,7 @@ const marginTone = (p: number): Tone => (p >= 30 ? 'healthy' : p >= 15 ? 'atRisk
 export default function WofDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const fromCalendar = useLocation().state?.from === 'calendar';
   const toast = useToast();
   useWofVersion();
   // The approval card asks who is signed in and what their role may do, so a
@@ -380,7 +381,10 @@ export default function WofDetailPage() {
   return (
     <>
       <PageHeader
-        crumbs={[{ label: 'WOF pipeline', to: '/wofs' }, { label: w.ref }]}
+        crumbs={[
+          fromCalendar ? { label: 'Event calendar', to: '/calendar' } : { label: 'WOF pipeline', to: '/wofs' },
+          { label: w.ref },
+        ]}
         title={w.title}
         subtitle={<WofFacts w={w} />}
         actions={

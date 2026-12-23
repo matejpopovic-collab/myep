@@ -28,6 +28,7 @@ import * as PHOTOS from '@/lib/staffphotos';
 import { useStaffPhotosVersion } from '@/lib/useStore';
 import { TONE_BG, TONE_HEX, TONE_LINE, statusMeta } from '@/lib/status';
 import { countLabel, fmtDate } from '@/lib/format';
+import { isOn } from '@/lib/coverage';
 import {
   ATTENDANCE, DEPARTMENTS, EMPLOYEES, EVENTS, NOW, OFFICES, TAGS,
   employee as employeeById, tag as tagById,
@@ -54,7 +55,7 @@ export function upcomingFor(emp: Employee): UpcomingShift[] {
   EVENTS.forEach((ev) =>
     ev.shifts.forEach((sh) =>
       sh.splits.forEach((sp) => {
-        if (sp.assignments.some((a) => a.employeeId === emp.id) && new Date(sh.start) >= NOW) {
+        if (sp.assignments.some((a) => a.employeeId === emp.id && isOn(a)) && new Date(sh.start) >= NOW) {
           out.push({ evId: ev.id, evName: ev.name, shiftLabel: sh.label, role: sp.role, start: sh.start });
         }
       }),

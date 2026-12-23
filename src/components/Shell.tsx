@@ -22,14 +22,15 @@ import { useToast } from './Toast';
 import { TONE_BG, TONE_HEX, statusMeta } from '@/lib/status';
 import { eventCoverage } from '@/lib/coverage';
 import { money, timing } from '@/lib/format';
-import { CHECK_INS, CLIENTS, EMPLOYEES, EVENTS } from '@/data/db';
+import { CLIENTS, EMPLOYEES, EVENTS } from '@/data/db';
+import * as CHECKINS from '@/lib/checkins';
 import * as NOTIF from '@/lib/notifications';
 import * as PORTAL from '@/lib/portal';
 import * as WOF from '@/lib/wof';
 import * as HOP from '@/lib/hop';
 import * as ROLES from '@/lib/roles';
 import * as PU from '@/lib/portalusers';
-import { useNotificationsVersion, useRolesVersion, useTier, useWofVersion } from '@/lib/useStore';
+import { useCheckInsVersion, useNotificationsVersion, useRolesVersion, useTier, useWofVersion } from '@/lib/useStore';
 
 /* ------------------------------------------------------------------ badges */
 
@@ -44,7 +45,7 @@ function badgeCounts(): Partial<Record<PORTAL.BadgeKey, number>> {
 
   const live = WOF.all().filter((w) => !WOF.isTerminal(w.stage));
   return {
-    checkins: CHECK_INS.length,
+    checkins: CHECKINS.pendingCount(),
     // The store, not the seed: raised alerts have to move the badge.
     notifications: NOTIF.unreadCount(),
     // WOF badges are computed here rather than on each page so the sidebar
@@ -390,6 +391,7 @@ function TierSwitcher() {
 export function Shell() {
   const tierId = useTier();
   useWofVersion(); // badges move when a WOF does
+  useCheckInsVersion(); // … and when a check-in is taken or approved
   useRolesVersion(); // and the rail itself moves when a permission does
   useNotificationsVersion(); // and the bell when an alert is raised or read
   const location = useLocation();
@@ -499,6 +501,25 @@ export function Shell() {
                         <span className="nav-label flex-1">{it.label}</span>
                         {badge}
                       </span>
+                    );
+                  }
+
+                  // A job opened from the calendar keeps the calendar lit: the
+                  // reader has not gone to Staffing or the pipeline, they are
+                  // looking closer at something on the calendar.
+                  if (location.state?.from === 'calendar') {
+                    return (
+                      <Link
+                        key={it.href}
+                        to={it.href}
+                        className="nav-item"
+                        title={it.label}
+                        aria-current={it.href === '/calendar' ? 'page' : undefined}
+                      >
+                        <Icon name={it.icon} decorative />
+                        <span className="nav-label flex-1">{it.label}</span>
+                        {badge}
+                      </Link>
                     );
                   }
 

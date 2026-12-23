@@ -31,7 +31,7 @@ import {
   client as clientById, employee as employeeById, event as eventById, tag as tagById,
 } from '@/data/db';
 import type { Assignment, EpEvent, Shift, Split, Tone } from '@/data/types';
-import { clientEventCoverage, eventRoles, type Coverage, type EventRole } from './coverage';
+import { clientEventCoverage, eventRoles, isOn, type Coverage, type EventRole } from './coverage';
 import * as EV from './events';
 import { fmtDate, timing, type Timing } from './format';
 import * as WOF from './wof';
@@ -871,6 +871,8 @@ export function openEventRoles(): OpenEventRole[] {
       if (!inAllocatedPool(me.office, role)) return;
 
       const app = applicationForRole(ev.id, role.role);
+      // Already turned down for this one. "My shifts" says so.
+      if (app?.status === 'rejected') return;
       rows.push({
         id: `${ev.id}:${role.role}`,
         event: ev,
@@ -947,7 +949,7 @@ export function eligibility(
   // A clash is a hard stop: nobody can be in two places at once, and the
   // original system let this happen silently.
   const clash = myAssignments().find(
-    (a) => new Date(a.shift.start) < new Date(shift.end) && new Date(shift.start) < new Date(a.shift.end),
+    (a) => isOn(a.assignment) && new Date(a.shift.start) < new Date(shift.end) && new Date(shift.start) < new Date(a.shift.end),
   );
   // Names the DAY as well as the job: one card now covers a whole run, and
   // "clashes with Alresford Show" is not actionable when the worker cannot see
@@ -988,7 +990,11 @@ export interface Application {
   end: string;
   note: string;
   appliedAt: string;
-  status: 'applied';
+  /** `rejected` is kept rather than deleted, so the worker is told and the role
+      does not simply reappear on their open jobs as if they had never asked. */
+  status: 'applied' | 'rejected';
+  rejectedAt?: string;
+  rejectReason?: string;
 }
 
 export function applications(): Application[] {
@@ -1060,6 +1066,38 @@ export function withdrawGroup(groupId: string): void {
   saveApplications(
     applications().filter((a) => !(a.employeeId === actingEmployeeId() && a.groupId === groupId)),
   );
+}
+
+/** Turn an application down — every day of it. Returns how many days that was. */
+export function rejectApplication(
+  eventId: string,
+  employeeId: string,
+  roleName: string,
+  reason = '',
+): number {
+  let n = 0;
+  saveApplications(
+    applications().map((a) => {
+      if (a.eventId !== eventId || a.employeeId !== employeeId || a.role !== roleName || a.status !== 'applied')
+        return a;
+      n++;
+      return {
+        ...a,
+        status: 'rejected' as const,
+        rejectedAt: new Date().toISOString(),
+        ...(reason.trim() ? { rejectReason: reason.trim() } : {}),
+      };
+    }),
+  );
+  return n;
+}
+
+/** Put these people's applications for one event back as they were, for an undo. */
+export function restoreApplications(eventId: string, employeeIds: string[], rows: Application[]): void {
+  saveApplications([
+    ...applications().filter((a) => a.eventId !== eventId || !employeeIds.includes(a.employeeId)),
+    ...rows,
+  ]);
 }
 
 /** Remove application records for an employee once accepted and assigned by staffing team */
@@ -1239,7 +1277,7 @@ export function badges(): Partial<Record<BadgeKey, number>> | null {
   if (t === 'staff') {
     return {
       openRoles: openEventRoles().filter((r) => r.eligibility.ok && !r.application).length,
-      myUpcoming: myAssignments().filter((a) => new Date(a.shift.start) >= NOW).length,
+      myUpcoming: myAssignments().filter((a) => isOn(a.assignment) && new Date(a.shift.start) >= NOW).length,
       myDocsDue: staffDocs().outstanding,
     };
   }

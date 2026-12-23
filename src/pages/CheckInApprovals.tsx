@@ -22,8 +22,12 @@ import { ConfirmDestructive, MenuButton, Modal } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
 import { TONE_BG, TONE_HEX } from '@/lib/status';
 import { countLabel, fmtDate, fmtDateFull, fmtTime } from '@/lib/format';
-import { CHECK_INS, NOW, employee as employeeById, event as eventById } from '@/data/db';
+import { NOW, employee as employeeById, event as eventById } from '@/data/db';
 import type { CheckIn, Tone } from '@/data/types';
+import * as CHECKINS from '@/lib/checkins';
+import * as EV from '@/lib/events';
+import * as ROLES from '@/lib/roles';
+import { useCheckInsVersion } from '@/lib/useStore';
 
 type Filter = 'all' | 'flagged' | 'clean';
 
@@ -55,9 +59,10 @@ export default function CheckInApprovalsPage() {
   const [weekStart, setWeekStart] = useState(() => mondayOf(NOW));
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  // Approving rows removes them from the queue, so the operator can reach the
-  // (previously undesigned) empty state.
-  const [approved, setApproved] = useState<Set<string>>(new Set());
+  // The shared queue. This page used to keep its own list of what had been
+  // approved, so a decision made here was gone on reload and never reached the
+  // event, the timesheets or payroll.
+  useCheckInsVersion();
   const [refreshing, setRefreshing] = useState(false);
   const [confirmIds, setConfirmIds] = useState<string[] | null>(null);
   const [adjusting, setAdjusting] = useState<CheckIn | null>(null);
@@ -70,7 +75,7 @@ export default function CheckInApprovalsPage() {
     return x;
   })();
 
-  const pending = CHECK_INS.filter((c) => !approved.has(c.id));
+  const pending = CHECKINS.pending();
   const rows = pending
     .filter((c) => {
       const t = new Date(c.scheduledIn);
@@ -93,17 +98,17 @@ export default function CheckInApprovalsPage() {
   };
 
   const doApprove = (ids: string[]) => {
-    setApproved((s) => {
-      const next = new Set(s);
-      ids.forEach((id) => next.add(id));
-      return next;
-    });
+    const by = ROLES.actingActor().by;
+    const done = ids.filter((id) => CHECKINS.approve(id, { by }).ok);
     setSelected(new Set());
-    toast(`${countLabel(ids.length, 'timesheet')} approved and released for billing.`, { tone: 'healthy' });
+    toast(`${countLabel(done.length, 'timesheet')} approved and released for billing.`, {
+      tone: 'healthy',
+      action: { label: 'Undo', onSelect: () => done.forEach((id) => CHECKINS.reopen(id)) },
+    });
   };
 
   const approve = (ids: string[]) => {
-    const withFlags = ids.filter((id) => CHECK_INS.find((c) => c.id === id)?.flag);
+    const withFlags = ids.filter((id) => pending.find((c) => c.id === id)?.flag);
     if (withFlags.length) setConfirmIds(ids);
     else doApprove(ids);
   };
@@ -311,10 +316,10 @@ export default function CheckInApprovalsPage() {
         <AdjustDialog
           c={adjusting}
           onClose={() => setAdjusting(null)}
-          onSave={() => {
+          onSave={(actualIn, actualOut, note) => {
             const c = adjusting;
             setAdjusting(null);
-            setApproved((s) => new Set(s).add(c.id));
+            CHECKINS.approve(c.id, { actualIn, actualOut, note, by: ROLES.actingActor().by });
             toast(`${employeeById(c.employeeId)?.name}'s timesheet adjusted and approved.`, { tone: 'healthy' });
           }}
         />
@@ -329,8 +334,11 @@ export default function CheckInApprovalsPage() {
           onConfirm={() => {
             const c = rejecting;
             setRejecting(null);
-            setApproved((s) => new Set(s).add(c.id));
-            toast('Check-in rejected.', { tone: 'critical' });
+            CHECKINS.reject(c.id, '', ROLES.actingActor().by);
+            toast('Check-in rejected.', {
+              tone: 'critical',
+              action: { label: 'Undo', onSelect: () => CHECKINS.reopen(c.id) },
+            });
           }}
         />
       ) : null}
@@ -443,9 +451,7 @@ function ApproveFlaggedDialog({
   onClose: () => void;
   onConfirm: () => void;
 }) {
-  const flagged = ids
-    .map((id) => CHECK_INS.find((c) => c.id === id)!)
-    .filter((c) => c.flag);
+  const flagged = CHECKINS.pending().filter((c) => ids.includes(c.id) && c.flag);
 
   return (
     <Modal
@@ -481,8 +487,33 @@ function ApproveFlaggedDialog({
   );
 }
 
-function AdjustDialog({ c, onClose, onSave }: { c: CheckIn; onClose: () => void; onSave: () => void }) {
+function AdjustDialog({
+  c,
+  onClose,
+  onSave,
+}: {
+  c: CheckIn;
+  onClose: () => void;
+  onSave: (actualIn: string, actualOut: string, note: string) => void;
+}) {
   const emp = employeeById(c.employeeId);
+  const [tin, setIn] = useState(c.actualIn ? fmtTime(c.actualIn) ?? '' : '');
+  const [tout, setOut] = useState(c.actualOut ? fmtTime(c.actualOut) ?? '' : '');
+  const [note, setNote] = useState('');
+
+  const save = () => {
+    const day = c.scheduledIn.slice(0, 10);
+    const inAt = `${day}T${tin}:00`;
+    let outAt = `${day}T${tout}:00`;
+    // Out at or before in means the shift ran past midnight.
+    if (tout <= tin) {
+      const d = new Date(outAt);
+      d.setDate(d.getDate() + 1);
+      outAt = `${EV.local(d)}:00`;
+    }
+    onSave(inAt, outAt, note.trim());
+  };
+
   return (
     <Modal
       title={`Adjust times · ${emp?.name}`}
@@ -492,7 +523,7 @@ function AdjustDialog({ c, onClose, onSave }: { c: CheckIn; onClose: () => void;
           <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={onSave}>
+          <button type="button" className="btn btn-primary" disabled={!tin || !tout} onClick={save}>
             Save and approve
           </button>
         </>
@@ -505,16 +536,21 @@ function AdjustDialog({ c, onClose, onSave }: { c: CheckIn; onClose: () => void;
       <div className="grid grid-cols-2 gap-3">
         <label className="block">
           <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Clock in</span>
-          <input className="field" type="time" defaultValue={c.actualIn ? fmtTime(c.actualIn) ?? '' : ''} />
+          <input className="field" type="time" value={tin} onChange={(e) => setIn(e.target.value)} />
         </label>
         <label className="block">
           <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Clock out</span>
-          <input className="field" type="time" defaultValue={c.actualOut ? fmtTime(c.actualOut) ?? '' : ''} />
+          <input className="field" type="time" value={tout} onChange={(e) => setOut(e.target.value)} />
         </label>
       </div>
       <label className="block mt-3.5">
         <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Reason for adjustment</span>
-        <input className="field" placeholder="e.g. radio handover ran late" />
+        <input
+          className="field"
+          placeholder="e.g. radio handover ran late"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
       </label>
     </Modal>
   );

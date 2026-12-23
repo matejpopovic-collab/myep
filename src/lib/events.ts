@@ -50,10 +50,10 @@ import { SHIFT_DAYS } from '@/data/clock';
 // One-way on purpose: this module asks availability whether somebody can be
 // booked, and availability never imports back. See its header.
 import * as AVAIL from './availability';
-import { eventRoles } from './coverage';
+import { eventRoles, isOn } from './coverage';
 import type { EventScale } from './classification';
 import type {
-  Assignment, AssignmentStatus, CheckInState, ConfirmationState, EpEvent,
+  Assignment, AssignmentStatus, CheckInState, ConfirmationState, EpEvent, EventDebrief,
   EventLocation, Shift, Split,
 } from '@/data/types';
 
@@ -138,7 +138,9 @@ const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T)
   allowed.includes(v as T) ? (v as T) : fallback;
 
 const ASSIGNMENT_STATUS: readonly AssignmentStatus[] = ['invited', 'accepted', 'declined'];
-const CONFIRMATION: readonly ConfirmationState[] = ['confirmed', 'awaiting', 'declined'];
+const CONFIRMATION: readonly ConfirmationState[] = [
+  'confirmed', 'awaiting', 'standby', 'declined', 'cancelled', 'no-show',
+];
 const CHECK_IN: readonly Exclude<CheckInState, null>[] = ['pending', 'approved'];
 
 function normaliseAssignment(raw: unknown): Assignment | null {
@@ -168,6 +170,15 @@ function normaliseAssignment(raw: unknown): Assignment | null {
   // identically, because every consumer already spells it `?? 'confirmed'`.
   if (confirmation === 'declined') {
     out.declinedFrom = oneOf(a.declinedFrom, ['confirmed', 'awaiting'] as const, 'confirmed');
+  }
+
+  // Why, and when, somebody came off the shift; and how far they had got on the
+  // day. Dropped on every reload until this was added.
+  if (typeof a.declineReason === 'string' && a.declineReason) out.declineReason = a.declineReason;
+  if (typeof a.declinedAt === 'string' && a.declinedAt) out.declinedAt = a.declinedAt;
+  if (a.onRoute === 'asked' || a.onRoute === 'yes') {
+    out.onRoute = a.onRoute;
+    out.onRouteAt = str(a.onRouteAt);
   }
 
   return out;
@@ -281,8 +292,22 @@ export function normaliseEvent(raw: unknown): EpEvent | null {
     // default: an old record genuinely does not say who led the event, and
     // guessing at it would put a name against a job nobody assigned.
     leadId: typeof e.leadId === 'string' && e.leadId ? e.leadId : null,
+    // Kept only when written: an event with no debrief should say so.
+    ...(e.debrief && typeof e.debrief === 'object'
+      ? { debrief: normaliseDebrief(e.debrief as Record<string, unknown>) }
+      : {}),
   };
 }
+
+const normaliseDebrief = (d: Record<string, unknown>): EventDebrief => ({
+  extras: str(d.extras),
+  scheduleChanges: str(d.scheduleChanges),
+  charges: str(d.charges),
+  overall: str(d.overall),
+  client: str(d.client),
+  savedAt: str(d.savedAt),
+  savedBy: str(d.savedBy),
+});
 
 /* ------------------------------------------------------------------ journal */
 
@@ -606,17 +631,26 @@ export function removeEvent(id: string): boolean {
  * The confirmation dialog stops the accident; this is for the one that gets
  * confirmed anyway. Deleting an event unassigns everybody on it, and asking an
  * operator to re-staff four hundred roles because they deleted the wrong row is
- * not a recovery story.
+ * not a
+ * recovery story.
+ *
+ * Also what every "Undo" on the event page calls, where the event was never
+ * deleted. That has to REPLACE the live record: this only used to push a missing
+ * one, so an undo was written to the journal and nothing changed until a reload.
  */
 export function restoreEvent(ev: EpEvent): EpEvent {
   journal.removed = journal.removed.filter((id) => id !== ev.id);
   const snapshot: EpEvent = structuredClone(ev);
 
-  if (!EVENTS.some((e) => e.id === ev.id)) EVENTS.push(snapshot);
+  const live = EVENTS.findIndex((e) => e.id === ev.id);
+  if (live >= 0) EVENTS[live] = snapshot;
+  else EVENTS.push(snapshot);
   // Back into whichever half of the journal it came from, so a restored
   // hand-made event does not start pretending to be an edited seed event.
-  if (String(ev.id).startsWith('ev-new')) journal.added.push(structuredClone(snapshot));
-  else journal.edited[ev.id] = structuredClone(snapshot);
+  if (String(ev.id).startsWith('ev-new')) {
+    journal.added = journal.added.filter((e) => e.id !== ev.id);
+    journal.added.push(structuredClone(snapshot));
+  } else journal.edited[ev.id] = structuredClone(snapshot);
 
   write();
   return snapshot;
@@ -637,6 +671,8 @@ export function duplicateEvent(id: string): EventResult {
   copy.id = uid('ev-new');
   copy.name = nextCopyName(src.name);
   copy.accreditationExportReady = false;
+  // The debrief is about the run that happened, not the next one.
+  delete copy.debrief;
   copy.accreditationBlockedReason = 'No workers assigned yet — nothing to export.';
   copy.locations = copy.locations.map((l) => ({ ...l, id: uid('loc') }));
   copy.shifts = copy.shifts.map((sh) => ({
@@ -663,6 +699,24 @@ function nextCopyName(name: string): string {
 export function setAdditionalInfo(eventId: string, text: string): void {
   const ev = must(eventId);
   ev.additionalInfo = text;
+  commit(ev);
+}
+
+export type DebriefAnswers = Omit<EventDebrief, 'savedAt' | 'savedBy'>;
+
+/** Save the debrief. Clearing every answer removes it rather than storing a blank one. */
+export function setDebrief(eventId: string, answers: DebriefAnswers, savedBy: string): void {
+  const ev = must(eventId);
+  const clean: DebriefAnswers = {
+    extras: answers.extras.trim(),
+    scheduleChanges: answers.scheduleChanges.trim(),
+    charges: answers.charges.trim(),
+    overall: answers.overall.trim(),
+    client: answers.client.trim(),
+  };
+  ev.debrief = Object.values(clean).some(Boolean)
+    ? { ...clean, savedAt: new Date().toISOString(), savedBy }
+    : null;
   commit(ev);
 }
 
@@ -1028,7 +1082,7 @@ export function assign(
     }
     const held = onGroup.get(employeeId);
     if (held) {
-      if (held.confirmation !== 'declined') return; // already on it, leave alone
+      if (isOn(held)) return; // already on it, leave alone
       // A fresh invitation, on the same record. The decline is spent: the
       // history of it lives in notifications, not in a field that would keep
       // the role off their open list after we have asked them back.
@@ -1036,6 +1090,10 @@ export function assign(
       held.confirmation = 'awaiting';
       held.checkIn = null;
       delete held.declinedFrom;
+      delete held.declineReason;
+      delete held.declinedAt;
+      delete held.onRoute;
+      delete held.onRouteAt;
       added++;
       return;
     }
@@ -1203,10 +1261,7 @@ export function setConfirmation(
   shift.splits.forEach((sp) =>
     sp.assignments.forEach((a) => {
       if (!target.has(a.employeeId)) return;
-      stampDecline(a, confirmation);
-      a.confirmation = confirmation;
-      a.status =
-        confirmation === 'confirmed' ? 'accepted' : confirmation === 'declined' ? 'declined' : 'invited';
+      setState(a, confirmation);
       changed++;
     }),
   );
@@ -1232,10 +1287,7 @@ export function setConfirmationEvent(
       if (roleName && sp.role !== roleName) return;
       sp.assignments.forEach((a) => {
         if (!target.has(a.employeeId)) return;
-        stampDecline(a, confirmation);
-        a.confirmation = confirmation;
-        a.status =
-          confirmation === 'confirmed' ? 'accepted' : confirmation === 'declined' ? 'declined' : 'invited';
+        setState(a, confirmation);
         changed++;
       });
     });
@@ -1245,13 +1297,138 @@ export function setConfirmationEvent(
   return changed;
 }
 
+/** Move one assignment to a state, keeping every field that follows from it. */
+function setState(a: Assignment, next: ConfirmationState, reason = ''): void {
+  stampDecline(a, next);
+  a.confirmation = next;
+  // How they answered. Being cancelled, missed or held in reserve is our record
+  // of the shift, not a new answer from them, so the last one stands.
+  if (next === 'confirmed') a.status = 'accepted';
+  else if (next === 'declined') a.status = 'declined';
+  else if (next === 'awaiting') a.status = 'invited';
+
+  if (next === 'declined' || next === 'cancelled' || next === 'no-show') {
+    a.declinedAt = new Date().toISOString();
+    if (reason.trim()) a.declineReason = reason.trim();
+    else delete a.declineReason;
+  } else {
+    delete a.declinedAt;
+    delete a.declineReason;
+  }
+  if (next !== 'confirmed') {
+    delete a.onRoute;
+    delete a.onRouteAt;
+  }
+}
+
+/** Set where people stand on exactly these role groups, with a reason if there is one. */
+export function setStateOn(
+  eventId: string,
+  splitIds: string[],
+  employeeIds: string[],
+  state: ConfirmationState,
+  reason = '',
+): number {
+  const ev = must(eventId);
+  const who = new Set(employeeIds);
+  const where = new Set(splitIds);
+  let changed = 0;
+  ev.shifts.forEach((sh) =>
+    sh.splits.forEach((sp) => {
+      if (!where.has(sp.id)) return;
+      sp.assignments.forEach((a) => {
+        if (!who.has(a.employeeId)) return;
+        setState(a, state, reason);
+        changed++;
+      });
+    }),
+  );
+  if (changed) commit(ev);
+  return changed;
+}
+
+export interface HeldPlace {
+  splitId: string;
+  assignment: Assignment;
+}
+
+/** Everywhere these people are on an event, copied, so one act can be undone. */
+export const placesOf = (eventId: string, employeeIds: string[]): HeldPlace[] =>
+  must(eventId).shifts.flatMap((sh) =>
+    sh.splits.flatMap((sp) =>
+      sp.assignments
+        .filter((a) => employeeIds.includes(a.employeeId))
+        .map((a) => ({ splitId: sp.id, assignment: structuredClone(a) })),
+    ),
+  );
+
+/** Put these people back exactly where they were, and touch nobody else. */
+export function restorePlaces(eventId: string, employeeIds: string[], places: HeldPlace[]): void {
+  const ev = must(eventId);
+  ev.shifts.forEach((sh) =>
+    sh.splits.forEach((sp) => {
+      const was = new Map(
+        places.filter((p) => p.splitId === sp.id).map((p) => [p.assignment.employeeId, p.assignment]),
+      );
+      const next: Assignment[] = [];
+      sp.assignments.forEach((a) => {
+        if (!employeeIds.includes(a.employeeId)) next.push(a);
+        else if (was.has(a.employeeId)) {
+          next.push(structuredClone(was.get(a.employeeId)!));
+          was.delete(a.employeeId);
+        }
+      });
+      was.forEach((a) => next.push(structuredClone(a)));
+      sp.assignments = next;
+    }),
+  );
+  commit(ev);
+}
+
+/** Record the journey in: asked, on their way, or back to nothing. */
+export function setOnRoute(
+  eventId: string,
+  splitId: string,
+  employeeIds: string[],
+  onRoute: 'asked' | 'yes' | null,
+): number {
+  const ev = must(eventId);
+  const who = new Set(employeeIds);
+  let changed = 0;
+  locate(ev, splitId)?.split.assignments.forEach((a) => {
+    if (!who.has(a.employeeId) || a.confirmation !== 'confirmed') return;
+    // Asking again does not un-tell us that they are already on their way.
+    if (onRoute === 'asked' && a.onRoute === 'yes') return;
+    a.onRoute = onRoute;
+    a.onRouteAt = new Date().toISOString();
+    changed++;
+  });
+  if (changed) commit(ev);
+  return changed;
+}
+
+/** Mark the assignment as having hours waiting for approval, or not. */
+export function setCheckInState(
+  eventId: string,
+  splitId: string,
+  employeeId: string,
+  checkIn: CheckInState,
+): void {
+  const ev = must(eventId);
+  const a = locate(ev, splitId)?.split.assignments.find((x) => x.employeeId === employeeId);
+  if (!a) return;
+  a.checkIn = checkIn;
+  commit(ev);
+}
+
 /**
  * Remember what a decline cost, before `confirmation` collapses and the answer
  * is no longer recoverable. See `Assignment.declinedFrom`.
  */
 function stampDecline(a: Assignment, next: ConfirmationState): void {
   if (next === 'declined') {
-    if (a.confirmation !== 'declined') a.declinedFrom = a.confirmation;
+    if (a.confirmation !== 'declined')
+      a.declinedFrom = a.confirmation === 'confirmed' ? 'confirmed' : 'awaiting';
   } else {
     delete a.declinedFrom;
   }
@@ -1274,16 +1451,19 @@ export function respond(
   eventId: string,
   splitId: string,
   employeeId: string,
-  answer: Exclude<ConfirmationState, 'awaiting'>,
+  answer: 'confirmed' | 'declined',
 ): Assignment | null {
   const ev = must(eventId);
   const found = locate(ev, splitId);
   const a = found?.split.assignments.find((x) => x.employeeId === employeeId);
   if (!a) return null;
 
-  stampDecline(a, answer);
-  a.confirmation = answer;
-  a.status = answer === 'confirmed' ? 'accepted' : 'declined';
+  // Taken off by us, or already missed: there is no longer a question to answer.
+  // Standby is ours to call in, though they may still say they cannot do it.
+  if (a.confirmation === 'cancelled' || a.confirmation === 'no-show') return null;
+  if (a.confirmation === 'standby' && answer === 'confirmed') return null;
+
+  setState(a, answer);
   commit(ev);
   return a;
 }
@@ -1311,10 +1491,10 @@ export function setAssignmentNote(
  * accepted the shift, and a record that says "awaiting confirmation" next to an
  * approved check-in is the kind of contradiction the rebuild exists to remove.
  */
-export function approveCheckIn(eventId: string, employeeId: string): boolean {
+export function approveCheckIn(eventId: string, employeeId: string, shiftId?: string): boolean {
   const ev = must(eventId);
   let hit = false;
-  ev.shifts.forEach((sh) =>
+  pendingShifts(ev, employeeId, shiftId).forEach((sh) =>
     sh.splits.forEach((sp) =>
       sp.assignments.forEach((a) => {
         if (a.employeeId !== employeeId || a.checkIn !== 'pending') return;
@@ -1329,10 +1509,25 @@ export function approveCheckIn(eventId: string, employeeId: string): boolean {
   return hit;
 }
 
-export function rejectCheckIn(eventId: string, employeeId: string, note: string): boolean {
+/**
+ * The shifts a check-in decision applies to.
+ *
+ * One day's hours are one decision: approving Monday must not settle Tuesday.
+ * Falls back to every shift when the row does not match one, which is how the
+ * older rows were recorded.
+ */
+function pendingShifts(ev: EpEvent, employeeId: string, shiftId?: string): Shift[] {
+  const one = ev.shifts.find((s) => s.id === shiftId);
+  const waiting = one?.splits.some((sp) =>
+    sp.assignments.some((a) => a.employeeId === employeeId && a.checkIn === 'pending'),
+  );
+  return one && waiting ? [one] : ev.shifts;
+}
+
+export function rejectCheckIn(eventId: string, employeeId: string, note: string, shiftId?: string): boolean {
   const ev = must(eventId);
   let hit = false;
-  ev.shifts.forEach((sh) =>
+  pendingShifts(ev, employeeId, shiftId).forEach((sh) =>
     sh.splits.forEach((sp) =>
       sp.assignments.forEach((a) => {
         if (a.employeeId !== employeeId || a.checkIn !== 'pending') return;

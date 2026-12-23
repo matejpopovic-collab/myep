@@ -27,28 +27,54 @@
    render and the month, the list and the day dialog cannot disagree.
    ========================================================================== */
 
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { Icon } from '@/components/Icon';
 import {
   CoverageBar, EmptyState, Kpi, PageHeader, Pill, Provenance, SearchField, Segmented,
 } from '@/components/primitives';
 import { DataTable, type Column } from '@/components/DataTable';
-import { ClientLink, DocChip, ManagerChip } from '@/components/wof-ui';
+import { ClientLink, DocChip, ManagerChip, StagePill } from '@/components/wof-ui';
 import { Modal } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
 import * as SD from '@/lib/standarddocs';
 import { TONE_BG, TONE_HEX, TONE_LINE } from '@/lib/status';
 import { countLabel, dayDiff, fmtDate, fmtDateFull, fmtRange, money, timing } from '@/lib/format';
 import { coverageTone } from '@/lib/coverage';
-import { MANAGERS, NOW, client as clientById, jobType, schedule as scheduleById } from '@/data/db';
-import type { EventScheduleEntry, Tone } from '@/data/types';
+import { JOB_TYPES, MANAGERS, NOW, client as clientById, jobType } from '@/data/db';
+import type { Tone } from '@/data/types';
 import * as ROLES from '@/lib/roles';
 import * as W from '@/lib/wof';
 import * as WINDOW from '@/lib/wofwindow';
-import { useRolesVersion, useSchedulesVersion, useWofVersion } from '@/lib/useStore';
+import { useEventsVersion, useRolesVersion, useSchedulesVersion, useWofVersion } from '@/lib/useStore';
 
 type View = 'month' | 'list';
+
+/** What the acting role may open from here. Read once per render, passed down. */
+interface Access {
+  showWof: boolean;
+  showStaffing: boolean;
+}
+
+/**
+ * Can this role open anything about this entry?
+ *
+ * Every entry opens the same summary, which names the WOF and the staffing
+ * event side by side. The click used to pick a page itself — the event if there
+ * was one, else the WOF — so two chips that looked alike led to two different
+ * screens and the reader had no way to tell which.
+ */
+const canOpen = (a: Access): boolean => a.showWof || a.showStaffing;
+
+/** Carried on links out of the calendar so the menu and breadcrumb stay on it. */
+const FROM_CALENDAR = { from: 'calendar' };
+
+const rowKey = (r: W.CalendarRow): string => r.scheduleId || r.wof?.id || r.event?.id || r.name;
+
+/** Short of people, and not over yet — nobody can fill a shift that has been. */
+const isUnderstaffed = (r: W.CalendarRow): boolean =>
+  !!r.coverage && r.coverage.gap > 0 && new Date(r.end) >= NOW;
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -68,11 +94,14 @@ export default function CalendarPage() {
   useWofVersion();
   // The register drives this screen, so a new entry has to redraw the month.
   useSchedulesVersion();
+  // Events built in Staffing are on here too, and so are their headcounts.
+  useEventsVersion();
   // …and switching who you are acting as has to redraw it too, or the screen
   // keeps the last person's permissions until something else happens to change.
   useRolesVersion();
 
   const showWof = ROLES.can('wof.view');
+  const access: Access = { showWof, showStaffing: ROLES.can('staffing.view') };
 
   const [view, setView] = useState<View>(() => {
     try {
@@ -88,11 +117,23 @@ export default function CalendarPage() {
   const [owner, setOwner] = useState('all');
   const [status, setStatus] = useState('all');
   const [query, setQuery] = useState('');
-  const [raising, setRaising] = useState<EventScheduleEntry | null>(null);
+  const [clientId, setClientId] = useState('all');
+  const [shortOnly, setShortOnly] = useState(false);
+  const [raising, setRaising] = useState<W.CalendarRow | null>(null);
+  const [opened, setOpened] = useState<W.CalendarRow | null>(null);
+  const peek = usePeek();
   const [day, setDay] = useState<{ day: Date; events: W.CalendarRow[] } | null>(null);
 
   const q = query.trim().toLowerCase();
-  const rows = W.calendarRows().filter((r) => {
+  const allRows = W.calendarRows();
+  // Only clients with something on the calendar: the full account list is
+  // mostly names that would filter to an empty month.
+  const clients = [...new Set(allRows.map((r) => r.clientId))]
+    .map((id) => clientById(id))
+    .filter((c): c is NonNullable<typeof c> => !!c)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const matching = allRows.filter((r) => {
+    if (clientId !== 'all' && r.clientId !== clientId) return false;
     if (owner !== 'all' && r.ownerId !== owner) return false;
     if (status !== 'all' && r.status.id !== status) return false;
     if (q) {
@@ -101,6 +142,8 @@ export default function CalendarPage() {
     }
     return true;
   });
+  const shortCount = matching.filter(isUnderstaffed).length;
+  const rows = shortOnly ? matching.filter(isUnderstaffed) : matching;
 
   const noWof = rows.filter((r) => !r.wof);
   const overdue = rows.filter((r) => r.wofOverdue);
@@ -110,10 +153,7 @@ export default function CalendarPage() {
   // the next week if it starts within seven days or is already running.
   const soon = rows.filter((r) => dayDiff(NOW, r.end) >= 0 && dayDiff(NOW, r.start) <= 7);
 
-  const openRaise = (scheduleId: string | null) => {
-    const s = scheduleId ? scheduleById(scheduleId) : null;
-    if (s) setRaising(s);
-  };
+  const openRaise = (r: W.CalendarRow) => setRaising(r);
 
   return (
     <>
@@ -189,12 +229,12 @@ export default function CalendarPage() {
               </div>
               <div className="text-[13px] text-ink-2 leading-relaxed">
                 {overdue.map((r, i) => (
-                  <span key={r.scheduleId ?? i}>
+                  <span key={rowKey(r)}>
                     {i ? ' · ' : ''}
                     <button
                       type="button"
                       className="text-accent no-underline hover:underline bg-transparent border-0 p-0 cursor-pointer font-inherit"
-                      onClick={() => openRaise(r.scheduleId)}
+                      onClick={() => openRaise(r)}
                     >
                       {r.name}
                     </button>{' '}
@@ -211,6 +251,23 @@ export default function CalendarPage() {
 
       <div className="flex flex-wrap items-center gap-2.5 mb-5">
         <SearchField value={query} onChange={setQuery} placeholder="Filter events…" ariaLabel="Filter calendar" />
+
+        <label className="sr-only" htmlFor="client">
+          Filter by client
+        </label>
+        <select
+          className="field w-auto max-w-[210px]"
+          id="client"
+          value={clientId}
+          onChange={(e) => setClientId(e.target.value)}
+        >
+          <option value="all">All clients</option>
+          {clients.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
 
         <label className="sr-only" htmlFor="owner">
           Filter by manager
@@ -246,10 +303,32 @@ export default function CalendarPage() {
           </>
         ) : null}
 
+        <button
+          type="button"
+          className={`btn ${shortOnly ? 'btn-primary' : 'btn-secondary'}`}
+          aria-pressed={shortOnly}
+          title="Show only jobs that still need people. Finished jobs are left out."
+          onClick={() => setShortOnly((v) => !v)}
+        >
+          <Icon name="users" decorative /> Understaffed · {shortCount}
+        </button>
+
         <div className="flex-1" />
 
         {view === 'month' ? (
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm mr-1"
+              onClick={() => {
+                // Read at the click, not from NOW: a tab left open overnight
+                // should still land on the right month.
+                const t = new Date();
+                setMonth(new Date(t.getFullYear(), t.getMonth(), 1));
+              }}
+            >
+              Today
+            </button>
             <button
               type="button"
               className="btn-icon"
@@ -294,12 +373,13 @@ export default function CalendarPage() {
         <MonthView
           rows={rows}
           month={month}
-          showWof={showWof}
+          access={access}
+          peek={peek}
           onRaise={openRaise}
           onDay={(day, events) => setDay({ day, events })}
         />
       ) : (
-        <ListView rows={rows} showWof={showWof} onRaise={openRaise} />
+        <ListView rows={rows} access={access} onOpen={setOpened} onRaise={openRaise} />
       )}
 
       <div className="card p-4 mt-5">
@@ -317,6 +397,14 @@ export default function CalendarPage() {
                   <Pill label={l} tone={t} hint={false} />
                 </span>
               ))}
+            </div>
+            <div className="flex flex-wrap gap-x-6 gap-y-2 mt-3 text-[12px] text-ink-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Icon name="fileText" decorative className="icon-sm" /> Has a WOF
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Icon name="users" decorative className="icon-sm" /> Has staffing
+              </span>
             </div>
           </>
         ) : null}
@@ -371,16 +459,39 @@ export default function CalendarPage() {
         </div>
       </div>
 
-      {raising ? <RaiseDialog s={raising} onClose={() => setRaising(null)} /> : null}
+      {peek.at ? (
+        <PeekCard
+          key={rowKey(peek.at.row)}
+          at={peek.at}
+          peek={peek}
+          access={access}
+          onRaise={(r) => {
+            peek.close();
+            openRaise(r);
+          }}
+        />
+      ) : null}
+      {opened ? (
+        <EntryDialog
+          r={opened}
+          access={access}
+          onClose={() => setOpened(null)}
+          onRaise={(r) => {
+            setOpened(null);
+            openRaise(r);
+          }}
+        />
+      ) : null}
+      {raising ? <RaiseDialog r={raising} onClose={() => setRaising(null)} /> : null}
       {day ? (
         <DayDialog
           day={day.day}
           events={day.events}
-          showWof={showWof}
+          access={access}
           onClose={() => setDay(null)}
-          onRaise={(id) => {
+          onOpen={(r) => {
             setDay(null);
-            openRaise(id);
+            setOpened(r);
           }}
         />
       ) : null}
@@ -413,14 +524,20 @@ const PHASE_WORD: Record<W.DayKind, string> = {
 function DayChip({
   row,
   kind,
-  showWof,
+  access,
+  offerRaise,
+  peek,
   onRaise,
 }: {
   row: W.CalendarRow;
   kind: W.DayKind | null;
-  showWof: boolean;
-  onRaise: (scheduleId: string | null) => void;
+  access: Access;
+  /** Whether this is the one chip of the run that carries the + WOF button. */
+  offerRaise: boolean;
+  peek: Peek;
+  onRaise: (r: W.CalendarRow) => void;
 }) {
+  const { showWof } = access;
   // Colour on this chip means WOF status. Without the capability there is no
   // status to mean, so the chip goes neutral rather than keeping a colour whose
   // key has been taken off the screen.
@@ -437,32 +554,52 @@ function DayChip({
       }
     : { background: TONE_BG[tone], color: TONE_HEX[tone] };
 
+  const staffed =
+    row.coverage && row.coverage.required > 0
+      ? ` · ${row.coverage.filled}/${row.coverage.required} staffed`
+      : '';
   const tip = showWof
     ? `${row.name} — ${row.status.label}` +
       (kind ? ` · ${PHASE_WORD[kind]}` : '') +
-      (row.wof ? '' : '. Click to raise a WOF.')
+      staffed
     : `${row.name}${kind ? ` · ${PHASE_WORD[kind]}` : ''}${row.venue ? ` · ${row.venue}` : ''}`;
 
   const body = (
     <>
-      {kind && PHASE_MARK[kind] ? (
-        <span aria-hidden="true" className="mr-1 opacity-70">
-          {PHASE_MARK[kind]}
+      <span className="flex-1 min-w-0 truncate">
+        {kind && PHASE_MARK[kind] ? (
+          <span aria-hidden="true" className="mr-1 opacity-70">
+            {PHASE_MARK[kind]}
+          </span>
+        ) : null}
+        {row.name}
+        {/* The mark is decorative, so the words carry the meaning for a screen
+            reader rather than a triangle it would read as punctuation. */}
+        {off ? <span className="sr-only"> — {PHASE_WORD[kind!]}</span> : null}
+      </span>
+      {/* What exists behind this entry, said on the entry. */}
+      {showWof && row.wof ? (
+        <span className="shrink-0 inline-flex opacity-75">
+          <Icon name="fileText" decorative className="w-3 h-3" />
+          <span className="sr-only"> Has a WOF.</span>
         </span>
       ) : null}
-      {row.name}
-      {/* The mark is decorative, so the words carry the meaning for a screen
-          reader rather than a triangle it would read as punctuation. */}
-      {off ? <span className="sr-only"> — {PHASE_WORD[kind!]}</span> : null}
+      {showWof && row.event ? (
+        <span className="shrink-0 inline-flex opacity-75">
+          <Icon name="users" decorative className="w-3 h-3" />
+          <span className="sr-only"> Has staffing.</span>
+        </span>
+      ) : null}
     </>
   );
 
-  const cls = 'block w-full text-left no-underline rounded px-1.5 py-1 text-[11px] leading-tight truncate tip';
+  const cls =
+    'flex items-center gap-1 w-full text-left rounded px-1.5 py-1 text-[11px] leading-tight tip';
 
-  // Nothing to open and nothing to raise: the chip is a label, not a control,
+  // Nothing this role may open: the chip is a label, not a control,
   // and rendering it as one keeps it out of the tab order instead of offering a
   // click that would bounce off the route guard.
-  if (!showWof) {
+  if (!canOpen(access)) {
     return (
       <span className={cls} tabIndex={0} data-tip={tip} style={style}>
         {body}
@@ -470,20 +607,38 @@ function DayChip({
     );
   }
 
-  return row.wof ? (
-    <Link to={`/wofs/${row.wof.id}`} className={cls} tabIndex={0} data-tip={tip} style={style}>
-      {body}
-    </Link>
-  ) : (
+  const chip = (
     <button
       type="button"
-      className={`${cls} border-0 cursor-pointer`}
-      data-tip={tip}
+      // No tooltip here: the card says everything it did, and two things
+      // appearing on one hover would sit on top of each other.
+      className={`${cls.replace(' tip', '')} border-0 cursor-pointer`}
       style={style}
-      onClick={() => onRaise(row.scheduleId)}
+      aria-haspopup="dialog"
+      onPointerEnter={(e) => {
+        // Touch fires this too, just before the tap; the tap opens it.
+        if (e.pointerType === 'mouse') peek.hover(row, kind, e.currentTarget);
+      }}
+      onPointerLeave={peek.leave}
+      onClick={(e) => peek.pin(row, kind, e.currentTarget)}
     >
       {body}
     </button>
+  );
+
+  if (!offerRaise) return chip;
+  return (
+    <div>
+      {chip}
+      <button
+        type="button"
+        className="mt-0.5 px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:underline bg-transparent border-0 cursor-pointer"
+        aria-label={`Raise a WOF for ${row.name}`}
+        onClick={() => onRaise(row)}
+      >
+        + WOF
+      </button>
+    </div>
   );
 }
 
@@ -492,14 +647,16 @@ function DayChip({
 function MonthView({
   rows,
   month,
-  showWof,
+  access,
+  peek,
   onRaise,
   onDay,
 }: {
   rows: W.CalendarRow[];
   month: Date;
-  showWof: boolean;
-  onRaise: (scheduleId: string | null) => void;
+  access: Access;
+  peek: Peek;
+  onRaise: (r: W.CalendarRow) => void;
   onDay: (day: Date, events: W.CalendarRow[]) => void;
 }) {
   const y = month.getFullYear();
@@ -519,6 +676,21 @@ function MonthView({
       isToday: dayDiff(day, NOW) === 0,
     };
   });
+
+  // + WOF goes on ONE chip per job, not on every day it runs: a sixteen-day
+  // job is one piece of missing paperwork, not sixteen. The first day of it
+  // that is actually drawn, preferring the month being looked at.
+  const raiseAt = new Map<string, number>();
+  if (access.showWof) {
+    [true, false].forEach((inMonth) =>
+      cells.forEach((c, i) => {
+        if (c.inMonth !== inMonth) return;
+        c.events.slice(0, 3).forEach((r) => {
+          if (!r.wof && !raiseAt.has(rowKey(r))) raiseAt.set(rowKey(r), i);
+        });
+      }),
+    );
+  }
 
   return (
     <div className="card overflow-hidden">
@@ -543,15 +715,17 @@ function MonthView({
               {c.isToday ? ' · today' : ''}
             </div>
             <div className="space-y-1">
-              {c.events.slice(0, 3).map((r, j) => (
+              {c.events.slice(0, 3).map((r) => (
                 <DayChip
-                  key={j}
+                  key={rowKey(r)}
                   row={r}
                   // Only a raised WOF knows its build and break days. A schedule
                   // entry with no paperwork has dates and nothing else, and
                   // guessing a build day for it would be inventing one.
                   kind={r.wof ? W.dayKindOn(r.wof, c.day) : null}
-                  showWof={showWof}
+                  access={access}
+                  offerRaise={raiseAt.get(rowKey(r)) === i}
+                  peek={peek}
                   onRaise={onRaise}
                 />
               ))}
@@ -576,13 +750,16 @@ function MonthView({
 
 function ListView({
   rows,
-  showWof,
+  access,
+  onOpen,
   onRaise,
 }: {
   rows: W.CalendarRow[];
-  showWof: boolean;
-  onRaise: (id: string | null) => void;
+  access: Access;
+  onOpen: (r: W.CalendarRow) => void;
+  onRaise: (r: W.CalendarRow) => void;
 }) {
+  const { showWof } = access;
   if (!rows.length) {
     return (
       <div className="card">
@@ -609,7 +786,18 @@ function ListView({
       key: 'name', label: 'Event',
       cell: (r) => (
         <>
-          <div className="text-[13.5px] text-ink font-medium">{r.name}</div>
+          {canOpen(access) ? (
+            <button
+              type="button"
+              className="text-[13.5px] text-ink font-medium text-left hover:text-accent hover:underline bg-transparent border-0 p-0 cursor-pointer"
+              aria-haspopup="dialog"
+              onClick={() => onOpen(r)}
+            >
+              {r.name}
+            </button>
+          ) : (
+            <div className="text-[13.5px] text-ink font-medium">{r.name}</div>
+          )}
           <div className="text-[11.5px] text-ink-3">{r.venue || ''}</div>
         </>
       ),
@@ -620,7 +808,13 @@ function ListView({
       cell: (r) => (
         <>
           <Pill status={r.status.id} label={r.status.label} tone={r.status.tone} hint={false} />
-          {r.wof ? <div className="text-[11px] text-ink-3 mt-0.5 font-mono">{r.wof.ref}</div> : null}
+          {r.wof ? (
+            <div className="text-[11px] mt-0.5 font-mono">
+              <Link to={`/wofs/${r.wof.id}`} state={FROM_CALENDAR} className="text-accent no-underline hover:underline">
+                {r.wof.ref}
+              </Link>
+            </div>
+          ) : null}
           {r.wofOverdue && r.wofDueBy ? (
             <div className="text-[11px] mt-0.5" style={{ color: TONE_HEX.critical }}>
               WOF was due {fmtDate(r.wofDueBy)}
@@ -667,7 +861,7 @@ function ListView({
         r.value != null ? (
           <span className="tabular-nums text-ink">{money(r.value, { pence: false })}</span>
         ) : (
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onRaise(r.scheduleId)}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onRaise(r)}>
             Raise WOF
           </button>
         ),
@@ -679,10 +873,7 @@ function ListView({
       <DataTable
         columns={columns}
         rows={rows}
-        rowKey={(r, i) => r.scheduleId || r.wof?.id || String(i)}
-        rowHref={
-          showWof ? (r) => (r.wof ? `/wofs/${r.wof.id}` : `/schedules?id=${r.scheduleId}`) : undefined
-        }
+        rowKey={rowKey}
         footer={
           showWof
             ? {
@@ -693,8 +884,8 @@ function ListView({
         }
       />
       <Provenance>
-        Rows come from Schedule event. A row with no WOF is not an error — it is a known event waiting for
-        paperwork, and it turns red once its 30-day window to open the WOF has closed.
+        Rows come from Schedule event, the WOF pipeline and Staffing. A row with no WOF is not an error — it is a
+        known event waiting for paperwork, and it turns red once its 30-day window to open the WOF has closed.
       </Provenance>
     </>
   );
@@ -712,23 +903,24 @@ function ListView({
 function DayDialog({
   day,
   events,
-  showWof,
+  access,
   onClose,
-  onRaise,
+  onOpen,
 }: {
   day: Date;
   events: W.CalendarRow[];
-  showWof: boolean;
+  access: Access;
   onClose: () => void;
-  onRaise: (scheduleId: string | null) => void;
+  onOpen: (r: W.CalendarRow) => void;
 }) {
+  const { showWof } = access;
   return (
     <Modal title={fmtDateFull(day)} width={560} onClose={onClose}>
       <p className="text-[12.5px] text-ink-3 mb-3">
         {countLabel(events.length, 'event')} on this date, running or in build.
       </p>
       <div className="grid gap-1.5">
-        {events.map((r, i) => {
+        {events.map((r) => {
           // Named in full here rather than marked, because this dialog has the
           // room the month cell does not.
           const kind = r.wof ? W.dayKindOn(r.wof, day) : null;
@@ -761,22 +953,14 @@ function DayDialog({
           const cls =
             'flex items-start gap-3 px-3 py-2.5 rounded-lg bg-surface-raised border border-surface-line-soft no-underline hover:border-surface-line text-left w-full';
 
-          if (!showWof) {
-            return (
-              <div key={i} className={cls}>
-                {body}
-              </div>
-            );
-          }
-
-          return r.wof ? (
-            <Link key={i} to={`/wofs/${r.wof.id}`} className={cls} onClick={onClose}>
-              {body}
-            </Link>
-          ) : (
-            <button key={i} type="button" className={cls} onClick={() => onRaise(r.scheduleId)}>
+          return canOpen(access) ? (
+            <button key={rowKey(r)} type="button" className={`${cls} cursor-pointer`} onClick={() => onOpen(r)}>
               {body}
             </button>
+          ) : (
+            <div key={rowKey(r)} className={cls}>
+              {body}
+            </div>
           );
         })}
       </div>
@@ -784,12 +968,269 @@ function DayDialog({
   );
 }
 
+/* --------------------------------------------------------- one entry -- */
+
+/* The month view shows this on hover, beside the chip, so reaching either page
+   is one click. Clicking the chip opens the same card and moves focus into it,
+   which is how it works on a touch screen or from the keyboard. */
+
+const HOVER_OPEN_MS = 250; // long enough that crossing the grid opens nothing
+const HOVER_CLOSE_MS = 200; // long enough to travel from the chip to the card
+
+interface PeekAt {
+  row: W.CalendarRow;
+  kind: W.DayKind | null;
+  anchor: HTMLElement;
+  /** Opened on purpose, so it stays until dismissed. */
+  pinned: boolean;
+}
+
+interface Peek {
+  at: PeekAt | null;
+  hover: (row: W.CalendarRow, kind: W.DayKind | null, anchor: HTMLElement) => void;
+  leave: () => void;
+  hold: () => void;
+  pin: (row: W.CalendarRow, kind: W.DayKind | null, anchor: HTMLElement) => void;
+  close: () => void;
+}
+
+function usePeek(): Peek {
+  const [at, setAt] = useState<PeekAt | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const hold = () => window.clearTimeout(timer.current);
+  const after = (ms: number, fn: () => void) => {
+    hold();
+    timer.current = window.setTimeout(fn, ms);
+  };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  return {
+    at,
+    hold,
+    hover: (row, kind, anchor) => {
+      if (at?.anchor === anchor) hold();
+      else if (!at?.pinned) after(HOVER_OPEN_MS, () => setAt({ row, kind, anchor, pinned: false }));
+    },
+    leave: () => after(HOVER_CLOSE_MS, () => setAt((p) => (p?.pinned ? p : null))),
+    pin: (row, kind, anchor) => {
+      hold();
+      setAt({ row, kind, anchor, pinned: true });
+    },
+    close: () => {
+      hold();
+      setAt(null);
+    },
+  };
+}
+
+function PeekCard({
+  at,
+  peek,
+  access,
+  onRaise,
+}: {
+  at: PeekAt;
+  peek: Peek;
+  access: Access;
+  onRaise: (r: W.CalendarRow) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  // Beside the chip rather than under it, so the other jobs that day can still
+  // be read and hovered. Flips to the left at the right-hand edge.
+  useLayoutEffect(() => {
+    const card = ref.current!.getBoundingClientRect();
+    const chip = at.anchor.getBoundingClientRect();
+    const gap = 6;
+    const edge = 8;
+    let left = chip.right + gap;
+    if (left + card.width > window.innerWidth - edge) left = chip.left - gap - card.width;
+    setPos({
+      left: Math.max(edge, Math.min(left, window.innerWidth - card.width - edge)),
+      top: Math.max(edge, Math.min(chip.top - 8, window.innerHeight - card.height - edge)),
+    });
+  }, [at.anchor]);
+
+  const placed = pos !== null;
+  useEffect(() => {
+    if (at.pinned && placed) ref.current?.querySelector<HTMLElement>('a,button')?.focus();
+  }, [at.pinned, placed]);
+
+  const { close } = peek;
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (ref.current?.contains(document.activeElement)) at.anchor.focus();
+      close();
+    };
+    const down = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!ref.current?.contains(t) && !at.anchor.contains(t)) close();
+    };
+    // The card is fixed to the window, so scrolling would leave it behind.
+    const scroll = () => close();
+    document.addEventListener('keydown', key);
+    document.addEventListener('pointerdown', down);
+    window.addEventListener('scroll', scroll, true);
+    window.addEventListener('resize', scroll);
+    return () => {
+      document.removeEventListener('keydown', key);
+      document.removeEventListener('pointerdown', down);
+      window.removeEventListener('scroll', scroll, true);
+      window.removeEventListener('resize', scroll);
+    };
+  });
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label={at.row.name}
+      className="card p-3.5 fixed z-50 w-[360px] max-w-[calc(100vw-16px)]"
+      style={{
+        left: pos?.left ?? 0,
+        top: pos?.top ?? 0,
+        visibility: placed ? 'visible' : 'hidden',
+        boxShadow: '0 12px 32px rgba(20, 24, 50, 0.2)',
+      }}
+      onPointerEnter={peek.hold}
+      onPointerLeave={peek.leave}
+      onBlur={(e) => {
+        // Tabbed out of it. A null target is the window losing focus, not that.
+        const to = e.relatedTarget as Node | null;
+        if (to && !e.currentTarget.contains(to)) close();
+      }}
+    >
+      <div className="text-[14px] font-semibold text-ink leading-snug mb-1">{at.row.name}</div>
+      <EntryBody r={at.row} kind={at.kind} compact access={access} onRaise={onRaise} />
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * The job's two halves, side by side.
+ *
+ * The WOF is the paperwork (client, price, documents). The staffing event is
+ * the rota. Either can exist without the other, so both are always listed and
+ * a missing one says so, with what brings it into being.
+ */
+function EntryBody({
+  r,
+  kind = null,
+  compact = false,
+  access,
+  onRaise,
+}: {
+  r: W.CalendarRow;
+  kind?: W.DayKind | null;
+  compact?: boolean;
+  access: Access;
+  onRaise: (r: W.CalendarRow) => void;
+}) {
+  const cov = r.coverage;
+  const closed = r.status.id === 'complete' || r.status.id === 'cancelled';
+  const staffing = r.event
+    ? cov && cov.required > 0
+      ? `${cov.filled} of ${cov.required} places filled${cov.gap ? ` · ${cov.gap} short` : ''}`
+      : 'No role groups added yet'
+    : closed
+      ? 'This job has no rota.'
+      : r.wof && W.atLeast(r.wof, 'order')
+        ? 'None yet. It can be created from the WOF.'
+        : 'None yet. It is created from the WOF once the client signs.';
+
+  const btn = `shrink-0 btn${compact ? ' btn-sm' : ''}`;
+  const half = `flex items-center gap-3 ${compact ? 'px-3 py-2.5' : 'px-3.5 py-3'} rounded-lg border border-surface-line-soft bg-surface-raised`;
+
+  return (
+    <>
+      <p className={`text-ink-2 leading-relaxed ${compact ? 'text-[12.5px] mb-3' : 'text-[13px] mb-4'}`}>
+        {[clientById(r.clientId)?.name, r.venue].filter(Boolean).join(' · ')}
+        <br />
+        {fmtRange(r.start, r.end)}
+        {kind && kind !== 'event' ? ` · ${PHASE_WORD[kind]}` : ''}
+      </p>
+      <div className="grid gap-2">
+        {access.showWof ? (
+          <div className={half}>
+            <span className="text-ink-3">
+              <Icon name="fileText" decorative />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap text-[13.5px] font-semibold text-ink">
+                WOF {r.wof ? <StagePill wof={r.wof} /> : null}
+              </div>
+              <div className="text-[12.5px] text-ink-2 mt-0.5">
+                {r.wof
+                  ? r.wof.ref
+                  : `Not raised${r.wofDueBy ? ` · ${r.wofOverdue ? 'was due' : 'due by'} ${fmtDate(r.wofDueBy)}` : ''}`}
+              </div>
+            </div>
+            {r.wof ? (
+              <Link className={`${btn} btn-secondary`} to={`/wofs/${r.wof.id}`} state={FROM_CALENDAR}>
+                Open WOF
+              </Link>
+            ) : (
+              <button type="button" className={`${btn} btn-primary`} onClick={() => onRaise(r)}>
+                Raise WOF
+              </button>
+            )}
+          </div>
+        ) : null}
+        <div className={half}>
+          <span className="text-ink-3">
+            <Icon name="users" decorative />
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="text-[13.5px] font-semibold text-ink">Staffing</div>
+            <div className="text-[12.5px] text-ink-2 mt-0.5">{staffing}</div>
+          </div>
+          {r.event && access.showStaffing ? (
+            <Link className={`${btn} btn-secondary`} to={`/events/${r.event.id}`} state={FROM_CALENDAR}>
+              Open staffing
+            </Link>
+          ) : null}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** The same thing as a dialog, for the list and the "+more" day view. */
+function EntryDialog({
+  r,
+  access,
+  onClose,
+  onRaise,
+}: {
+  r: W.CalendarRow;
+  access: Access;
+  onClose: () => void;
+  onRaise: (r: W.CalendarRow) => void;
+}) {
+  return (
+    <Modal title={r.name} width={520} onClose={onClose}>
+      <EntryBody r={r} access={access} onRaise={onRaise} />
+    </Modal>
+  );
+}
+
 /* -------------------------------------------------- raise from calendar -- */
 
-function RaiseDialog({ s, onClose }: { s: EventScheduleEntry; onClose: () => void }) {
+function RaiseDialog({ r, onClose }: { r: W.CalendarRow; onClose: () => void }) {
   const navigate = useNavigate();
   const toast = useToast();
-  const jt = jobType(s.type);
+  const s = r.schedule;
+  // The register already knows the job type and manager. An event built in
+  // Staffing carries neither, and the type fixes the document checklist and
+  // cannot be changed afterwards, so it is asked for rather than guessed.
+  const [typeId, setTypeId] = useState(s ? s.type : '');
+  const [ownerId, setOwnerId] = useState(
+    s ? s.ownerId : (MANAGERS.find((m) => m.id === ROLES.actingActor().by) ?? MANAGERS[0]).id,
+  );
+  const jt = typeId ? jobType(typeId) : undefined;
 
   const kv = (k: string, v: string) => (
     <div className="flex items-baseline justify-between gap-4 py-1.5 border-b border-surface-line-soft last:border-0">
@@ -798,9 +1239,30 @@ function RaiseDialog({ s, onClose }: { s: EventScheduleEntry; onClose: () => voi
     </div>
   );
 
+  const raise = () => {
+    // Re-checked at the click: somebody may have linked the event since.
+    if (r.event && W.byEvent(r.event.id)) {
+      toast('A WOF has already been raised for this event.', { tone: 'atRisk' });
+      onClose();
+      return;
+    }
+    const w = W.create({
+      scheduleId: r.scheduleId, title: r.name, clientId: r.clientId, jobTypeId: typeId,
+      start: r.start, end: r.end, ownerId, venue: r.venue,
+      ...(r.event ? { office: r.event.office } : {}),
+    });
+    if (r.event) W.ensureStaffingEvent(w, { adopt: r.event.id }, ROLES.actingActor());
+    SD.attachAllTo(w).then((a) => {
+      const m = SD.describe(a);
+      if (m) toast(m, { tone: a.expired.length ? 'atRisk' : 'healthy' });
+    });
+    onClose();
+    navigate(`/wofs/${w.id}`);
+  };
+
   return (
     <Modal
-      title={`Raise a WOF for ${s.name}`}
+      title={`Raise a WOF for ${r.name}`}
       width={520}
       onClose={onClose}
       footer={
@@ -808,42 +1270,56 @@ function RaiseDialog({ s, onClose }: { s: EventScheduleEntry; onClose: () => voi
           <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              const w = W.create({
-                scheduleId: s.id, title: s.name, clientId: s.clientId, jobTypeId: s.type,
-                start: s.start, end: s.end, ownerId: s.ownerId, venue: s.venue,
-              });
-              SD.attachAllTo(w).then((a) => {
-                const m = SD.describe(a);
-                if (m) toast(m, { tone: a.expired.length ? 'atRisk' : 'healthy' });
-              });
-              onClose();
-              navigate(`/wofs/${w.id}`);
-            }}
-          >
+          <button type="button" className="btn btn-primary" disabled={!typeId} onClick={raise}>
             Raise WOF
           </button>
         </>
       }
     >
       <p className="text-[13.5px] text-ink-2 leading-relaxed mb-4">
-        This event is already on the calendar from Schedule event. Raising a WOF links the two: from
-        now on the calendar entry takes its status from the WOF.
+        {s
+          ? 'This event is already on the calendar from Schedule event. Raising a WOF links the two: from now on the calendar entry takes its status from the WOF.'
+          : 'This event was built in Staffing. Raising a WOF links the two. The event keeps its shifts and staff, and staff added to the quote will not create more shifts on it.'}
       </p>
       <div className="space-y-1 mb-4">
-        {kv('Client', clientById(s.clientId)?.name || '—')}
-        {kv('Venue', s.venue)}
-        {kv('Dates', fmtRange(s.start, s.end))}
-        {kv('Recurrence', s.recurrence)}
-        {kv('Open WOF by', `${fmtDate(WINDOW.wofDueBy(s))} — ${WINDOW.dueReason(s)}`)}
-        {kv('Job type', jt?.label || s.type)}
+        {kv('Client', clientById(r.clientId)?.name || '—')}
+        {kv('Venue', r.venue || '—')}
+        {kv('Dates', fmtRange(r.start, r.end))}
+        {s ? kv('Recurrence', s.recurrence) : null}
+        {s ? kv('Open WOF by', `${fmtDate(WINDOW.wofDueBy(s))} — ${WINDOW.dueReason(s)}`) : null}
+        {s ? kv('Job type', jt?.label || s.type) : null}
       </div>
+      {s ? null : (
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          <label className="block">
+            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+              Job type <span className="text-status-critical">*</span>
+            </span>
+            <select className="field" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
+              <option value="">Choose…</option>
+              {JOB_TYPES.map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Manager</span>
+            <select className="field" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
+              {MANAGERS.filter((m) => m.id !== 'm-fd').map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       <p className="text-[12.5px] text-ink-3 leading-relaxed">
-        A document checklist of {jt?.docs.length ?? 0} items will be created from the job type, with due
-        dates worked back from the event date.
+        {jt
+          ? `A document checklist of ${jt.docs.length} items will be created from the job type, with due dates worked back from the event date.`
+          : 'The job type sets the document checklist and cannot be changed once the WOF is raised.'}
       </p>
     </Modal>
   );

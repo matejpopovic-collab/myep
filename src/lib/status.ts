@@ -39,6 +39,9 @@ export const STATUS_META: Record<string, StatusMeta> = {
   confirmed: { label: 'Confirmed', tone: 'healthy', hint: 'Worker has confirmed they are attending' },
   awaiting: { label: 'Awaiting confirmation', tone: 'atRisk', hint: 'Accepted the shift but has not confirmed attendance' },
   declined: { label: 'Declined', tone: 'critical', hint: 'Worker declined the shift' },
+  standby: { label: 'On standby', tone: 'info', hint: 'Held in reserve. Does not count as filled' },
+  'cancelled-by-us': { label: 'Cancelled by management', tone: 'neutral', hint: 'Taken off by EP Team. Not held against the worker' },
+  'dropped-out': { label: 'Cancelled by staff', tone: 'critical', hint: 'Had confirmed, then dropped out' },
   invited: { label: 'Invited', tone: 'neutral', hint: 'Callout sent, no response yet' },
   accepted: { label: 'Accepted', tone: 'info', hint: 'Worker accepted the shift' },
   // employee vetting
@@ -85,6 +88,23 @@ export const TONE_LINE: Record<Tone, string> = {
   info: 'var(--tone-info-line)',
   neutral: 'var(--tone-neutral-line)',
 };
+
+/**
+ * The words for where somebody stands on a shift.
+ *
+ * Two states read differently from their stored name: a decline after
+ * confirming is a cancellation by the worker, and `cancelled` on an assignment
+ * is ours — in the attendance vocabulary the same word means the shift itself
+ * did not run.
+ */
+export const assignmentMeta = (a: { confirmation: string; declinedFrom?: string }): StatusMeta =>
+  statusMeta(
+    a.confirmation === 'cancelled'
+      ? 'cancelled-by-us'
+      : a.confirmation === 'declined' && a.declinedFrom === 'confirmed'
+        ? 'dropped-out'
+        : a.confirmation,
+  );
 
 export const statusMeta = (key: string): StatusMeta =>
   STATUS_META[key] || { label: key, tone: 'neutral', hint: '' };

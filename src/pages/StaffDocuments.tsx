@@ -25,6 +25,7 @@ import { Modal } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
 import { TONE_BG, TONE_HEX, TONE_LINE } from '@/lib/status';
 import { countLabel, fmtDate } from '@/lib/format';
+import { isOn } from '@/lib/coverage';
 import { NOW, tag as tagById } from '@/data/db';
 import * as PORTAL from '@/lib/portal';
 import { usePortalVersion } from '@/lib/useStore';
@@ -55,7 +56,7 @@ export default function StaffDocumentsPage() {
 
   // Which booked shifts this actually puts at risk — the reason to care.
   const atRisk = ds.blocking
-    ? PORTAL.myAssignments().filter((a) => new Date(a.shift.start) >= NOW)
+    ? PORTAL.myAssignments().filter((a) => isOn(a.assignment) && new Date(a.shift.start) >= NOW)
     : [];
 
   const rtwLabel =

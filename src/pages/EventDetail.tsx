@@ -30,18 +30,18 @@
      · one unbroken scroll, no anchors                   -> sticky sub-nav
    ========================================================================== */
 
-import { Fragment, createContext, useContext, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Fragment, createContext, useContext, useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Icon } from '@/components/Icon';
 import {
-  Avatar, Breadcrumb, CoverageBar, EmptyState, Pill, Rating, TagPill,
+  Avatar, Breadcrumb, CoverageBar, EmptyState, Fact, Facts, Kpi, PageHeader, Pill, Rating, TagPill,
 } from '@/components/primitives';
 import { BandPill, RatingCriteria } from '@/components/rating';
 import { ConfirmDestructive, MenuButton, Modal, type MenuEntry } from '@/components/Modal';
-import { DocChip, StagePill, TierTrigger, tierMenuItems } from '@/components/wof-ui';
+import { DocChip, ManagerChip, StagePill, TierTrigger, tierMenuItems } from '@/components/wof-ui';
 import { useToast } from '@/components/Toast';
-import { TONE_BG, TONE_HEX, TONE_LINE, statusMeta } from '@/lib/status';
-import { coverageTone, eventCoverage, eventDayCount, eventRoles, pct, shiftCoverage, splitCoverage, type EventRole } from '@/lib/coverage';
+import { TONE_BG, TONE_HEX, TONE_LINE, assignmentMeta, statusMeta } from '@/lib/status';
+import { coverageTone, eventCoverage, eventDayCount, eventRoles, isOn, pct, shiftCoverage, splitCoverage, type EventRole } from '@/lib/coverage';
 import { countLabel, fmtDate, fmtDuration, fmtRange, fmtTime, money, timing } from '@/lib/format';
 import {
   CLIENTS, EMPLOYEES, JOB_ROLES, OFFICES, TAGS,
@@ -57,10 +57,11 @@ import * as EV from '@/lib/events';
 import * as ROLES from '@/lib/roles';
 import * as C from '@/lib/classification';
 import * as CHECKINS from '@/lib/checkins';
+import * as ONDAY from '@/lib/onday';
 import * as PAYRATES from '@/lib/payrates';
 import * as NOTIFY from '@/lib/notifications';
 import * as ALLOC from '@/lib/allocation';
-import { useCheckInsVersion, useEventsVersion, useWofVersion } from '@/lib/useStore';
+import { useCheckInsVersion, useEventsVersion, usePortalVersion, useWofVersion } from '@/lib/useStore';
 
 /* ==========================================================================
    THE EVENT IN SCOPE
@@ -83,7 +84,7 @@ function useEvent(): EpEvent {
   return ev;
 }
 
-type Tab = 'shifts' | 'staff' | 'checkins' | 'details';
+type Tab = 'shifts' | 'staff' | 'onday' | 'checkins' | 'details';
 const PER_PAGE = 25;
 
 type Dialog =
@@ -103,6 +104,9 @@ type Dialog =
   | { kind: 'location'; loc?: EventLocation }
   | { kind: 'deleteLocation'; loc: EventLocation }
   | { kind: 'info' }
+  | { kind: 'status'; ids: string[]; split: Split }
+  | { kind: 'reject'; empId: string; role: string }
+  | { kind: 'debrief' }
   | { kind: 'note'; empId: string; splitId: string }
   | null;
 
@@ -136,7 +140,7 @@ function EventNotFound({ id }: { id?: string }) {
   const owner = W.all().find((w) => w.eventId === id);
   return (
     <>
-      <Breadcrumb trail={[{ label: 'Events', to: '/events' }, { label: 'Not found' }]} />
+      <Breadcrumb trail={[{ label: 'Staffing', to: '/events' }, { label: 'Not found' }]} />
       <EmptyState
         iconName="events"
         title="That event is not here"
@@ -165,6 +169,7 @@ function EventNotFound({ id }: { id?: string }) {
 function EventDetail({ ev }: { ev: EpEvent }) {
   const toast = useToast();
   const navigate = useNavigate();
+  const fromCalendar = useLocation().state?.from === 'calendar';
   const client = clientById(ev.clientId)!;
 
   const [tab, setTab] = useState<Tab>('shifts');
@@ -238,9 +243,10 @@ function EventDetail({ ev }: { ev: EpEvent }) {
       },
     },
     '-',
-    { label: "Who's coming", icon: 'users', onSelect: () => setTab('staff') },
+    { label: "Who's coming", icon: 'users', onSelect: () => setTab('onday') },
     { label: 'Locations & requirements', icon: 'mapPin', onSelect: () => setTab('details') },
     { label: 'Additional information', icon: 'fileText', onSelect: () => setTab('details') },
+    { label: ev.debrief ? 'Edit debrief' : 'Debrief', icon: 'edit', onSelect: () => setDialog({ kind: 'debrief' }) },
     '-',
     { label: 'Delete event', icon: 'trash', danger: true, onSelect: () => setDialog({ kind: 'deleteEvent' }) },
   ];
@@ -248,13 +254,91 @@ function EventDetail({ ev }: { ev: EpEvent }) {
   const tabs: { k: Tab; label: string; badge?: number }[] = [
     { k: 'shifts', label: 'Shifts & staffing' },
     { k: 'staff', label: 'All assigned staff', badge: allAssignments.length },
+    { k: 'onday', label: "Who's coming" },
     { k: 'checkins', label: 'Check-ins', badge: pendingCheckIns },
     { k: 'details', label: 'Details & locations' },
   ];
 
   return (
     <>
-      <Breadcrumb trail={[{ label: 'Events', to: '/events' }, { label: ev.name }]} />
+      {/* The same header as the work order: title, labelled facts, and the one
+          primary button last. The two pages are read back to back. */}
+      <PageHeader
+        // Back to where you came from. "Staffing" because that is what the menu
+        // calls this section; it used to say "Events", which is on no menu.
+        crumbs={[
+          fromCalendar ? { label: 'Event calendar', to: '/calendar' } : { label: 'Staffing', to: '/events' },
+          { label: ev.name },
+        ]}
+        title={ev.name}
+        badges={
+          <>
+            <Pill
+              status={t.phase === 'live' ? 'live' : t.phase === 'past' ? 'complete' : 'upcoming'}
+              label={t.phase === 'live' ? 'Live now' : t.label}
+              tone={t.tone}
+            />
+            {wof ? <StagePill wof={wof} /> : null}
+            {wof && (W.docState(wof).outstanding || W.docState(wof).late) ? <DocChip wof={wof} /> : null}
+          </>
+        }
+        facts={
+          <Facts>
+            <Fact label="Reference">
+              {wof ? (
+                ROLES.can('wof.view') ? (
+                  <Link to={`/wofs/${wof.id}`} className="font-mono text-[13px] text-accent no-underline hover:underline">
+                    {wof.ref}
+                  </Link>
+                ) : (
+                  <span className="font-mono text-[13px]">{wof.ref}</span>
+                )
+              ) : (
+                <span className="text-ink-3">No WOF raised</span>
+              )}
+            </Fact>
+            <Fact label="Client" icon="building">
+              {ROLES.can('clients.view') ? (
+                <Link to={`/clients/${client.id}`} className="text-ink no-underline hover:text-accent hover:underline">
+                  {client.name}
+                </Link>
+              ) : (
+                client.name
+              )}
+            </Fact>
+            <Fact label="Venue" icon="mapPin">
+              {ev.locations.length ? ev.locations[0].name : <span className="text-ink-3">Not set</span>}
+              {ev.locations.length > 1 ? <span className="text-ink-3">+{ev.locations.length - 1}</span> : null}
+            </Fact>
+            <Fact label="When" icon="calendar">
+              {fmtRange(ev.start, ev.end, ev.allDay)}
+              {dur ? <span className="text-ink-3 font-normal">· {dur}</span> : null}
+            </Fact>
+            {wof ? (
+              <Fact label="Manager">
+                <ManagerChip id={wof.ownerId} />
+              </Fact>
+            ) : null}
+            <Fact label="Tier">
+              <TierControl ev={ev} />
+            </Fact>
+          </Facts>
+        }
+        actions={
+          <>
+            <MenuButton className="btn btn-secondary" label="More event actions" items={moreMenu} />
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!!allocLock}
+              title={allocLock || undefined}
+              onClick={() => setDialog({ kind: 'callout', split: null })}
+            >
+              <Icon name="megaphone" decorative /> Send callout{cov.gap ? ` · ${cov.gap}` : ''}
+            </button>
+          </>
+        }
+      />
 
       {/* The job behind this event has been stopped. Said here, first and
           plainly, because everything below is a rota for work that is not
@@ -309,94 +393,6 @@ function EventDetail({ ev }: { ev: EpEvent }) {
           </div>
         </div>
       ) : null}
-
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4 mb-5">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2.5 flex-wrap mb-1.5">
-            <h1 className="text-[24px] font-bold text-ink leading-tight tracking-tight">{ev.name}</h1>
-            <Pill
-              status={t.phase === 'live' ? 'live' : t.phase === 'past' ? 'complete' : 'upcoming'}
-              label={t.phase === 'live' ? 'Live now' : t.phase === 'past' ? 'Complete' : 'Upcoming'}
-              tone={t.tone}
-            />
-            <TierControl ev={ev} />
-          </div>
-
-          {/* Metadata line. Was three bold "Name:/Start:/End:" label-value rows
-              rendered as body text. */}
-          <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[13px] text-ink-2">
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="calendar" decorative className="icon-sm" />
-              {fmtRange(ev.start, ev.end, ev.allDay)}
-              {dur ? ` · ${dur}` : ''}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="building" decorative className="icon-sm" />
-              <Link to={`/clients?id=${client.id}`} className="text-ink-2 no-underline hover:text-accent hover:underline">
-                {client.name}
-              </Link>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="mapPin" decorative className="icon-sm" />
-              {ev.locations.length ? ev.locations[0].name : 'No location set'}
-              {ev.locations.length > 1 ? <span className="text-ink-3">+{ev.locations.length - 1}</span> : null}
-            </span>
-            <span className="text-ink-3">{t.label}</span>
-
-            {/* Link back to the work order this event was seeded from. Shifts
-                only exist because a WOF became an order, so the staffing screen
-                should never be a dead end. */}
-            {wof ? (
-              <span className="inline-flex items-center gap-2">
-                <Link to={`/wofs/${wof.id}`} className="inline-flex items-center gap-1.5 no-underline text-accent">
-                  <Icon name="fileText" decorative className="icon-sm" />
-                  <span className="font-mono text-[12px]">{wof.ref}</span>
-                </Link>
-                <StagePill wof={wof} />
-                {W.docState(wof).outstanding || W.docState(wof).late ? <DocChip wof={wof} /> : null}
-              </span>
-            ) : (
-              <span className="text-ink-3 text-[12.5px] inline-flex items-center gap-1.5">
-                <Icon name="fileText" decorative className="icon-sm" /> No linked WOF
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Two primaries + everything else behind one overflow ------------ */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!!allocLock}
-            title={allocLock || undefined}
-            onClick={() => setDialog({ kind: 'callout', split: null })}
-          >
-            <Icon name="megaphone" decorative /> Send callout{cov.gap ? ` · ${cov.gap}` : ''}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!!allocLock}
-            title={allocLock || undefined}
-            onClick={() => setDialog({ kind: 'assign', split: null, role: null })}
-          >
-            <Icon name="userPlus" decorative /> Assign manually
-          </button>
-          <button type="button" className="btn btn-secondary" onClick={() => setTab('checkins')}>
-            <Icon name="checkin" decorative /> Approve check-ins
-            {pendingCheckIns ? (
-              <span
-                className="pill"
-                style={{ background: TONE_BG.atRisk, color: TONE_HEX.atRisk, padding: '0 6px' }}
-              >
-                {pendingCheckIns}
-              </span>
-            ) : null}
-          </button>
-          <MenuButton className="btn-icon border border-surface-line" label="More event actions" items={moreMenu} />
-        </div>
-      </div>
 
       {/* Coverage: present on the screen where the gap actually gets closed */}
       <div className="card p-4 mb-5">
@@ -575,7 +571,9 @@ function EventDetail({ ev }: { ev: EpEvent }) {
           </div>
         ) : null}
 
-        {tab === 'staff' ? <AllStaffTab ev={ev} query={query} onQuery={setQuery} /> : null}
+        {tab === 'staff' ? <AllStaffTab ev={ev} query={query} onQuery={setQuery} onDialog={setDialog} /> : null}
+
+        {tab === 'onday' ? <OnDayTab ev={ev} /> : null}
 
         {tab === 'checkins' ? <CheckInsTab ev={ev} /> : null}
 
@@ -716,6 +714,33 @@ function EventDetail({ ev }: { ev: EpEvent }) {
           onSaved={() => {
             setDialog(null);
             toast('Additional information saved.', { tone: 'healthy' });
+          }}
+        />
+      ) : null}
+
+      {dialog?.kind === 'status' ? (
+        <StatusDialog
+          ids={dialog.ids}
+          split={dialog.split}
+          onClose={() => setDialog(null)}
+          onSaved={() => {
+            setSelected(new Set());
+            setDialog(null);
+          }}
+        />
+      ) : null}
+
+      {dialog?.kind === 'reject' ? (
+        <RejectApplicantDialog empId={dialog.empId} role={dialog.role} onClose={() => setDialog(null)} />
+      ) : null}
+
+      {dialog?.kind === 'debrief' ? (
+        <DebriefDialog
+          onClose={() => setDialog(null)}
+          onSaved={(kept) => {
+            setDialog(null);
+            setTab('details');
+            toast(kept ? 'Debrief saved.' : 'Debrief cleared.', { tone: kept ? 'healthy' : 'neutral' });
           }}
         />
       ) : null}
@@ -921,10 +946,11 @@ function ShiftsTab({
   onPage: (p: number) => void;
   onDialog: (d: Dialog) => void;
 }) {
-  const toast = useToast();
   const shCov = shiftCoverage(shift);
   const shTone = coverageTone(shCov, shift.start, shift.end);
   const roles = eventRoles(ev);
+  const accept = useAcceptApplicants(ev);
+  usePortalVersion();
   // The role whose card is open. An open card lists every day that role
   // works, below the cards, in place of the single selected shift.
   const [openRoleName, setOpenRoleName] = useState<string | null>(null);
@@ -956,19 +982,8 @@ function ShiftsTab({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => {
-                const restore = structuredClone(ev);
-                let count = 0;
-                uniqueApplicants.forEach((u) => {
-                  const res = EV.assignRole(ev.id, u.roleName, [u.empId]);
-                  PORTAL.acceptApplication(ev.id, u.empId, u.roleName);
-                  count += res.assigned;
-                });
-                toast(`${countLabel(uniqueApplicants.length, 'applicant')} accepted and assigned (${countLabel(count, 'shift assignment')} made).`, {
-                  tone: 'healthy',
-                  action: { label: 'Undo', onSelect: () => EV.restoreEvent(restore) },
-                });
-              }}
+              disabled={!!EV.assignLock(ev.id)}
+              onClick={() => accept(uniqueApplicants.map((u) => ({ employeeId: u.empId, role: u.roleName })))}
             >
               <Icon name="checkCircle" decorative className="icon-sm" /> Accept & assign all applicants
             </button>
@@ -1077,16 +1092,8 @@ function ShiftsTab({
                         type="button"
                         className="btn btn-primary btn-xs shrink-0"
                         title="Accept and assign all applicants at once"
-                        onClick={() => {
-                          const restore = structuredClone(ev);
-                          const empIds = roleApplicants.map((e) => e.id);
-                          const res = EV.assignRole(ev.id, r.role, empIds);
-                          empIds.forEach((id) => PORTAL.acceptApplication(ev.id, id, r.role));
-                          toast(`${countLabel(empIds.length, 'applicant')} accepted and assigned to ${r.role} (${countLabel(res.assigned, 'shift assignment')} made).`, {
-                            tone: 'healthy',
-                            action: { label: 'Undo', onSelect: () => EV.restoreEvent(restore) },
-                          });
-                        }}
+                        disabled={!!EV.assignLock(ev.id)}
+                        onClick={() => accept(roleApplicants.map((e) => ({ employeeId: e.id, role: r.role })))}
                       >
                         Accept all
                       </button>
@@ -1535,8 +1542,20 @@ function AssignedStaffPanel({
   const pageRows = rows.slice((current - 1) * PER_PAGE, current * PER_PAGE);
   const sel = selected.size;
 
+  // People who have asked for this role group and are not on it. Listed with the
+  // staff rather than on another tab, because this is where the gap is filled.
+  const accept = useAcceptApplicants(ev);
+  usePortalVersion();
+  const applicants = PORTAL.applications()
+    .filter((x) => x.splitId === sp.id && x.status === 'applied')
+    .filter((x) => !sp.assignments.some((a) => a.employeeId === x.employeeId && isOn(a)))
+    .map((x) => ({ app: x, emp: employeeById(x.employeeId)! }))
+    .filter((r) => r.emp && (statusFilter === 'all' || statusFilter === 'applied'))
+    .filter((r) => !query || r.emp.name.toLowerCase().includes(query.toLowerCase()));
+  const standby = sp.assignments.filter((a) => a.confirmation === 'standby').length;
+
   /** Group by confirmation, with a subtle group row — not the brightest band. */
-  const order = ['confirmed', 'awaiting', 'declined', 'invited'];
+  const order = ['confirmed', 'awaiting', 'standby', 'no-show', 'declined', 'cancelled'];
   const groups: Record<string, typeof pageRows> = {};
   pageRows.forEach((r) => {
     (groups[r.a.confirmation] ||= []).push(r);
@@ -1552,6 +1571,8 @@ function AssignedStaffPanel({
                 in view: 15  Selected in view: 0  Total selected: 0". */}
             <p className="text-[12.5px] text-ink-2 mt-0.5">
               {sp.role} · {countLabel(rows.length, 'worker')}
+              {standby ? ` · ${standby} on standby` : ''}
+              {applicants.length ? ` · ${countLabel(applicants.length, 'applicant')}` : ''}
               {sel ? (
                 <>
                   {' · '}
@@ -1592,7 +1613,11 @@ function AssignedStaffPanel({
               <option value="all">All statuses</option>
               <option value="confirmed">Confirmed</option>
               <option value="awaiting">Awaiting confirmation</option>
-              <option value="declined">Declined</option>
+              <option value="standby">On standby</option>
+              <option value="applied">Applicants</option>
+              <option value="no-show">No show</option>
+              <option value="declined">Declined or cancelled by staff</option>
+              <option value="cancelled">Cancelled by management</option>
             </select>
           </div>
         </div>
@@ -1609,30 +1634,13 @@ function AssignedStaffPanel({
             >
               <Icon name="bell" decorative className="icon-sm" /> Notify selected
             </button>
-            <MenuButton
+            <button
+              type="button"
               className="btn btn-secondary btn-sm"
-              label="Change status for event"
-              align="left"
-              items={(['confirmed', 'awaiting', 'declined'] as const).map((k) => ({
-                label: `Mark ${statusMeta(k).label.toLowerCase()} (all days)`,
-                icon: k === 'confirmed' ? 'checkCircle' : k === 'declined' ? 'ban' : 'clock',
-                onSelect: () => {
-                  const ids = [...selected];
-                  const restore = structuredClone(ev);
-                  const n = EV.setConfirmationEvent(ev.id, ids, k as ConfirmationState, sp.role);
-                  onSelected(new Set());
-                  toast(
-                    `${countLabel(ids.length, 'worker')} marked as ${statusMeta(k).label.toLowerCase()} across all days of ${sp.role} (${countLabel(n, 'shift assignment')} updated).`,
-                    {
-                      tone: k === 'declined' ? 'atRisk' : 'healthy',
-                      action: { label: 'Undo', onSelect: () => EV.restoreEvent(restore) },
-                    },
-                  );
-                },
-              }))}
+              onClick={() => onDialog({ kind: 'status', ids: [...selected], split: sp })}
             >
-              Change status (all days)
-            </MenuButton>
+              Change status
+            </button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelected(new Set())}>
               Clear selection
             </button>
@@ -1649,7 +1657,7 @@ function AssignedStaffPanel({
         ) : null}
       </div>
 
-      {rows.length ? (
+      {rows.length || applicants.length ? (
         <>
           <div className="overflow-x-auto">
             <table className="tbl">
@@ -1681,7 +1689,10 @@ function AssignedStaffPanel({
                     <Fragment key={`g-${k}`}>
                       <tr className="group-row">
                         <td colSpan={7}>
-                          {statusMeta(k).label} · {groups[k].length}
+                          {k === 'declined'
+                            ? 'Declined or cancelled by staff'
+                            : assignmentMeta({ confirmation: k }).label}{' '}
+                          · {groups[k].length}
                         </td>
                       </tr>
                       {groups[k].map((r) => (
@@ -1698,6 +1709,7 @@ function AssignedStaffPanel({
                           }}
                           onRemove={() => onDialog({ kind: 'removeOne', empId: r.emp.id, splitId: sp.id })}
                           onNote={() => onDialog({ kind: 'note', empId: r.emp.id, splitId: sp.id })}
+                          onChangeStatus={() => onDialog({ kind: 'status', ids: [r.emp.id], split: sp })}
                           onStatus={(next) => {
                             const restore = structuredClone(ev);
                             const n = EV.setConfirmationEvent(ev.id, [r.emp.id], next, sp.role);
@@ -1713,14 +1725,55 @@ function AssignedStaffPanel({
                       ))}
                     </Fragment>
                   ))}
+                {applicants.length && current === pages ? (
+                  <>
+                    <tr className="group-row">
+                      <td colSpan={7}>Applicants · {applicants.length}</td>
+                    </tr>
+                    {applicants.map(({ app, emp }) => (
+                      <tr key={app.id}>
+                        <td />
+                        <td>
+                          <Link to={`/staff/${emp.id}`} className="flex items-center gap-2.5 no-underline group">
+                            <Avatar hue={emp.hue} initials={emp.initials} size={28} />
+                            <span className="min-w-0">
+                              <span className="block text-[13.5px] text-ink group-hover:text-accent truncate">
+                                {emp.name}
+                              </span>
+                              {app.note ? (
+                                <span className="block text-[11.5px] text-ink-3 truncate">{app.note}</span>
+                              ) : null}
+                            </span>
+                          </Link>
+                        </td>
+                        <td className="text-ink-2 text-[13px]">{emp.office}</td>
+                        <td>
+                          <Rating emp={emp} />
+                        </td>
+                        <td>
+                          <Pill label="Applied" tone="info" hint="Asked for this role through the staff portal" />
+                          <div className="text-[11px] text-ink-3 mt-0.5">{fmtDate(app.appliedAt)}</div>
+                        </td>
+                        <td colSpan={2}>
+                          <ApplicantButtons
+                            ev={ev}
+                            onAccept={() => accept([{ employeeId: emp.id, role: app.role }])}
+                            onReject={() => onDialog({ kind: 'reject', empId: emp.id, role: app.role })}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </>
+                ) : null}
               </tbody>
             </table>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-surface-line-soft">
             <span className="text-[12.5px] text-ink-3">
-              Showing {(current - 1) * PER_PAGE + 1}–{Math.min(current * PER_PAGE, rows.length)} of{' '}
-              {countLabel(rows.length, 'worker')}
+              {rows.length
+                ? `Showing ${(current - 1) * PER_PAGE + 1}–${Math.min(current * PER_PAGE, rows.length)} of ${countLabel(rows.length, 'worker')}`
+                : 'Nobody assigned yet'}
             </span>
             {pages > 1 ? (
               <div className="flex items-center gap-1">
@@ -1787,6 +1840,7 @@ function StaffRow({
   onSelect,
   onRemove,
   onNote,
+  onChangeStatus,
   onStatus,
 }: {
   a: Assignment;
@@ -1795,6 +1849,7 @@ function StaffRow({
   onSelect: (on: boolean) => void;
   onRemove: () => void;
   onNote: () => void;
+  onChangeStatus: () => void;
   onStatus: (next: ConfirmationState) => void;
 }) {
   const navigate = useNavigate();
@@ -1827,8 +1882,15 @@ function StaffRow({
           Merged: the pill is the confirmation state, the sub-line explains the
           response that produced it. */}
       <td>
-        <Pill status={a.confirmation} />
-        <div className="text-[11px] text-ink-3 mt-0.5">Responded: {statusMeta(a.status).label}</div>
+        <Pill
+          status={a.confirmation}
+          label={assignmentMeta(a).label}
+          tone={assignmentMeta(a).tone}
+          hint={assignmentMeta(a).hint}
+        />
+        <div className="text-[11px] text-ink-3 mt-0.5">
+          {a.declineReason || `Responded: ${statusMeta(a.status).label}`}
+        </div>
       </td>
       <td>
         {ci === 'approved' ? (
@@ -1847,18 +1909,13 @@ function StaffRow({
           items={[
             { label: 'View profile', icon: 'staff', onSelect: () => navigate(`/staff/${emp.id}`) },
             '-',
-            // The three confirmation states, offered directly. "Change status"
-            // opening a dialog to pick one of three was a click and a modal to
-            // do what a submenu does in place — and it did neither, because it
-            // only fired a toast.
-            ...(['confirmed', 'awaiting', 'declined'] as const)
-              .filter((k) => k !== a.confirmation)
-              .map((k) => ({
-                label: `Mark ${statusMeta(k).label.toLowerCase()}`,
-                icon: k === 'confirmed' ? 'checkCircle' : k === 'declined' ? 'ban' : 'clock',
-                onSelect: () => onStatus(k),
-              })),
-            '-',
+            // Confirming is the everyday one, so it stays one click. The rest
+            // need a scope and sometimes a reason, which is a dialog's job.
+            ...(isOn(a) && a.confirmation !== 'confirmed'
+              ? [{ label: 'Mark confirmed (all days)', icon: 'checkCircle', onSelect: () => onStatus('confirmed' as const) }]
+              : []),
+            { label: 'Change status…', icon: 'edit', onSelect: onChangeStatus },
+            '-' as const,
             { label: a.note ? 'Edit note' : 'Add a note', icon: 'fileText', onSelect: onNote },
             { label: 'Remove from shift', icon: 'trash', danger: true, onSelect: onRemove },
           ]}
@@ -1872,8 +1929,20 @@ function StaffRow({
    TAB: All assigned staff (across every shift)
    ========================================================================== */
 
-function AllStaffTab({ ev, query, onQuery }: { ev: EpEvent; query: string; onQuery: (q: string) => void }) {
+function AllStaffTab({
+  ev,
+  query,
+  onQuery,
+  onDialog,
+}: {
+  ev: EpEvent;
+  query: string;
+  onQuery: (q: string) => void;
+  onDialog: (d: Dialog) => void;
+}) {
   const toast = useToast();
+  const accept = useAcceptApplicants(ev);
+  usePortalVersion();
 
   const eventApps = PORTAL.applications().filter((a) => a.eventId === ev.id && a.status === 'applied');
   const applicantGroups = Array.from(
@@ -1932,7 +2001,7 @@ function AllStaffTab({ ev, query, onQuery }: { ev: EpEvent; query: string; onQue
                   <th>Office</th>
                   <th>Applied Role</th>
                   <th>Rating</th>
-                  <th style={{ width: 140 }}>Action</th>
+                  <th style={{ width: 170 }}>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -1950,24 +2019,11 @@ function AllStaffTab({ ev, query, onQuery }: { ev: EpEvent; query: string; onQue
                       <Rating emp={emp} />
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        onClick={() => {
-                          const restore = structuredClone(ev);
-                          const res = EV.assignRole(ev.id, roleName, [emp.id]);
-                          PORTAL.acceptApplication(ev.id, emp.id, roleName);
-                          toast(
-                            `${emp.name} accepted and assigned to ${roleName} across ${countLabel(res.assigned, 'shift assignment')}.`,
-                            {
-                              tone: 'healthy',
-                              action: { label: 'Undo', onSelect: () => EV.restoreEvent(restore) },
-                            },
-                          );
-                        }}
-                      >
-                        Accept & Assign
-                      </button>
+                      <ApplicantButtons
+                        ev={ev}
+                        onAccept={() => accept([{ employeeId: emp.id, role: roleName }])}
+                        onReject={() => onDialog({ kind: 'reject', empId: emp.id, role: roleName })}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -2066,6 +2122,533 @@ function AllStaffTab({ ev, query, onQuery }: { ev: EpEvent; query: string; onQue
     </>
   );
 }
+
+/* ------------------------------------------------ applicants + status -- */
+
+/** Accept applicants and say what happened, including anyone who could not be placed. */
+function useAcceptApplicants(ev: EpEvent) {
+  const toast = useToast();
+  return (picks: { employeeId: string; role: string }[]) => {
+    const undo = ONDAY.snapshot(ev.id, picks.map((p) => p.employeeId));
+    const r = ONDAY.acceptApplicants(ev, picks);
+    const placed = picks.length - r.refused.length;
+    if (r.refused.length)
+      toast(
+        `Not assigned — ${r.refused.map((x) => `${x.name}: ${x.reason}`).join('; ')}. Still listed as ${
+          r.refused.length === 1 ? 'an applicant' : 'applicants'
+        }.`,
+        { tone: 'critical' },
+      );
+    if (placed) {
+      const who =
+        placed === 1 && picks.length === 1
+          ? employeeById(picks[0].employeeId)?.name || 'Applicant'
+          : countLabel(placed, 'applicant');
+      toast(`${who} accepted, on ${countLabel(r.shifts, 'shift')}, and asked to confirm.`, {
+        tone: 'healthy',
+        action: { label: 'Undo', onSelect: undo },
+      });
+    }
+  };
+}
+
+function ApplicantButtons({
+  ev,
+  onAccept,
+  onReject,
+}: {
+  ev: EpEvent;
+  onAccept: () => void;
+  onReject: () => void;
+}) {
+  const lock = EV.assignLock(ev.id);
+  const why = ROLES.denial('staffing.assign');
+  return (
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        className="btn btn-primary btn-xs"
+        disabled={!!lock || !!why}
+        title={lock || why || undefined}
+        onClick={onAccept}
+      >
+        Accept
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary btn-xs"
+        disabled={!!why}
+        title={why || undefined}
+        onClick={onReject}
+      >
+        Reject
+      </button>
+    </div>
+  );
+}
+
+function RejectApplicantDialog({ empId, role, onClose }: { empId: string; role: string; onClose: () => void }) {
+  const ev = useEvent();
+  const toast = useToast();
+  const [reason, setReason] = useState('');
+  const name = employeeById(empId)?.name || 'Applicant';
+
+  return (
+    <Modal
+      title={`Reject ${name}?`}
+      width={480}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => {
+              const undo = ONDAY.snapshot(ev.id, [empId]);
+              PORTAL.rejectApplication(ev.id, empId, role, reason);
+              onClose();
+              toast(`${name}'s application was rejected.`, {
+                tone: 'neutral',
+                action: { label: 'Undo', onSelect: undo },
+              });
+            }}
+          >
+            Reject application
+          </button>
+        </>
+      }
+    >
+      <p className="text-[13.5px] text-ink-2 leading-relaxed mb-4">
+        This turns down their application for every day of <strong className="text-ink">{role}</strong> on {ev.name}.
+        They will see “Not selected” in My shifts. You can still assign them later.
+      </p>
+      <label className="block">
+        <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+          Reason <span className="font-normal text-ink-3">Optional — the worker sees this</span>
+        </span>
+        <input
+          className="field"
+          placeholder="e.g. All places on this role are filled"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </label>
+    </Modal>
+  );
+}
+
+const STATES: { k: ConfirmationState; label: string; hint: string }[] = [
+  { k: 'confirmed', label: 'Confirmed', hint: 'Coming. The only status that counts as filled.' },
+  { k: 'awaiting', label: 'Awaiting confirmation', hint: 'Asked, and has not answered yet.' },
+  { k: 'standby', label: 'On standby', hint: 'In reserve. Keeps the day free but fills no place.' },
+  { k: 'declined', label: 'Declined or cancelled by staff', hint: 'Their decision.' },
+  { k: 'cancelled', label: 'Cancelled by management', hint: 'Your decision. Not held against them.' },
+  { k: 'no-show', label: 'No show', hint: 'Did not turn up. Goes to Check-ins for approval before it affects their rating.' },
+];
+
+function StatusDialog({
+  ids,
+  split,
+  onClose,
+  onSaved,
+}: {
+  ids: string[];
+  split: Split;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const ev = useEvent();
+  const toast = useToast();
+  const one = ids.length === 1 ? split.assignments.find((a) => a.employeeId === ids[0]) : undefined;
+  const [state, setStateValue] = useState<ConfirmationState>(one?.confirmation ?? 'confirmed');
+  const [scope, setScope] = useState<'one' | 'rest'>('one');
+  const [reason, setReason] = useState(one?.declineReason ?? '');
+
+  const shift = shiftOf(ev, split.id)!;
+  const started = new Date() >= new Date(shift.start);
+  // The days still to come for this role. Yesterday is a record, not a plan.
+  const rest = ev.shifts
+    .filter((sh) => sh.id === shift.id || new Date(sh.end) >= new Date())
+    .flatMap((sh) => sh.splits)
+    .filter((p) => p.role === split.role && p.assignments.some((a) => ids.includes(a.employeeId)))
+    .map((p) => p.id);
+  const canSpread = rest.length > 1 && state !== 'no-show';
+  const wantsReason = state === 'declined' || state === 'cancelled' || state === 'no-show';
+  const who = ids.length === 1 ? employeeById(ids[0])?.name || 'Worker' : countLabel(ids.length, 'worker');
+
+  const save = () => {
+    const undo = ONDAY.snapshot(ev.id, ids);
+    const r = ONDAY.setStatus(ev, {
+      splitIds: canSpread && scope === 'rest' ? rest : [split.id],
+      employeeIds: ids,
+      state,
+      reason: wantsReason ? reason : '',
+    });
+    if (r.refused.length)
+      toast(
+        `Not changed — ${[...new Set(r.refused.map((x) => `${employeeById(x.employeeId)?.name}: ${x.reason}`))].join('; ')}.`,
+        { tone: 'critical' },
+      );
+    if (r.changed)
+      toast(`${who} — ${STATES.find((x) => x.k === state)!.label.toLowerCase()}, ${countLabel(r.changed, 'shift')}.`, {
+        tone: state === 'confirmed' ? 'healthy' : 'neutral',
+        action: { label: 'Undo', onSelect: undo },
+      });
+    onSaved();
+  };
+
+  return (
+    <Modal
+      title={`Change status · ${who}`}
+      width={520}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" onClick={save}>
+            Save status
+          </button>
+        </>
+      }
+    >
+      <p className="text-[13px] text-ink-2 mb-3">
+        {split.role} · {fmtRange(shift.start, shift.end)}
+      </p>
+      <fieldset className="border-0 p-0 m-0 grid gap-1.5">
+        <legend className="sr-only">Status</legend>
+        {STATES.map((s) => {
+          const off = s.k === 'no-show' && !started;
+          return (
+            <label
+              key={s.k}
+              className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border ${
+                state === s.k ? 'border-accent bg-surface-raised' : 'border-surface-line-soft'
+              } ${off ? 'opacity-55' : 'cursor-pointer'}`}
+            >
+              <input
+                type="radio"
+                name="status"
+                className="mt-1"
+                checked={state === s.k}
+                disabled={off}
+                onChange={() => setStateValue(s.k)}
+              />
+              <span>
+                <span className="block text-[13.5px] text-ink">{s.label}</span>
+                <span className="block text-[12px] text-ink-3">
+                  {off ? 'Available once the shift has started.' : s.hint}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+      </fieldset>
+
+      {wantsReason ? (
+        <label className="block mt-3.5">
+          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+            Reason <span className="font-normal text-ink-3">Optional</span>
+          </span>
+          <input
+            className="field"
+            placeholder="e.g. Rang in sick at 06:15"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </label>
+      ) : null}
+
+      {canSpread ? (
+        <label className="block mt-3.5">
+          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Apply to</span>
+          <select className="field" value={scope} onChange={(e) => setScope(e.target.value as 'one' | 'rest')}>
+            <option value="one">This shift only</option>
+            <option value="rest">All remaining {split.role} shifts ({rest.length})</option>
+          </select>
+        </label>
+      ) : null}
+    </Modal>
+  );
+}
+
+/* ==========================================================================
+   TAB: Who's coming
+   ==========================================================================
+
+   The screen for the morning of the job. Everything on it is one of three
+   questions: have they confirmed, are they on their way, are they here. */
+
+function OnDayTab({ ev }: { ev: EpEvent }) {
+  const toast = useToast();
+  useCheckInsVersion();
+  const { all: dayList, open } = ONDAY.days(ev);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [statusOf, setStatusOf] = useState<ONDAY.BoardRow | null>(null);
+  const [, tick] = useState(0);
+
+  // "12 min late" goes stale while somebody is looking at it.
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  if (!dayList.length)
+    return (
+      <div className="card">
+        <EmptyState iconName="calendar" title="No shifts yet" body="Add a shift and assign staff, and they appear here on the day." />
+      </div>
+    );
+
+  const day = picked && dayList.includes(picked) ? picked : open;
+  const rows = ONDAY.board(ev, day);
+  const shown = rows.filter((r) => !query || r.emp.name.toLowerCase().includes(query.toLowerCase()));
+  const t = ONDAY.totals(rows);
+  const toRemind = rows.filter(ONDAY.needsReminder);
+  const why = ROLES.denial('staffing.assign');
+  const over = rows.length > 0 && rows.every((r) => !r.canClock && new Date(r.end) < new Date());
+
+  const remind = (list: ONDAY.BoardRow[]) => {
+    const bySplit = new Map<string, string[]>();
+    list.forEach((r) => bySplit.set(r.split.id, [...(bySplit.get(r.split.id) || []), r.emp.id]));
+    bySplit.forEach((who, splitId) => EV.setOnRoute(ev.id, splitId, who, 'asked'));
+    NOTIFY.workersNotified({
+      eventId: ev.id,
+      shiftLabel: fmtDate(day),
+      employeeIds: [...new Set(list.map((r) => r.emp.id))],
+      message: 'Are you on your way? Please confirm in My shifts.',
+    });
+    toast(
+      `Reminder recorded for ${list.length === 1 ? list[0].emp.name : countLabel(list.length, 'worker')}. They can answer in My shifts.`,
+      { tone: 'info' },
+    );
+  };
+
+  const act = (done: boolean, undo: () => void, msg: string) =>
+    done
+      ? toast(msg, { tone: 'healthy', action: { label: 'Undo', onSelect: undo } })
+      : toast('That could not be recorded. The hours may already be settled.', { tone: 'critical' });
+
+  const now = () => fmtTime(`${EV.local(new Date())}:00`);
+  const doIn = (r: ONDAY.BoardRow) => {
+    const undo = ONDAY.snapshot(ev.id, [r.emp.id]);
+    act(ONDAY.checkIn(ev, r), undo, `${r.emp.name} checked in at ${now()}.`);
+  };
+  const doOut = (r: ONDAY.BoardRow) => {
+    const undo = ONDAY.snapshot(ev.id, [r.emp.id]);
+    act(ONDAY.checkOut(ev, r), undo, `${r.emp.name} checked out at ${now()}. The hours are in Check-ins for approval.`);
+  };
+
+  return (
+    <>
+      {dayList.length > 1 ? (
+        <div className="flex flex-wrap gap-1.5 mb-4" role="group" aria-label="Day">
+          {dayList.map((d) => (
+            <button
+              key={d}
+              type="button"
+              className={`btn btn-sm ${d === day ? 'btn-primary' : 'btn-secondary'}`}
+              aria-pressed={d === day}
+              onClick={() => setPicked(d)}
+            >
+              {fmtDate(d)}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-3 mb-5">
+        <Kpi label="Confirmed" value={t.expected} sub={t.unconfirmed ? `${t.unconfirmed} still to answer` : 'Everyone has answered'} tone="neutral" />
+        <Kpi label="On their way" value={t.onRoute} sub="Said they have set off" tone="info" />
+        <Kpi label="Here now" value={t.in} sub={t.out ? `${t.out} finished and checked out` : 'Checked in'} tone="healthy" />
+        <Kpi label="Late" value={t.late} sub="Started, not checked in" tone={t.late ? 'critical' : 'neutral'} />
+        <Kpi label="No show" value={t.noShow} sub={`${t.standby} on standby`} tone={t.noShow ? 'critical' : 'neutral'} />
+      </div>
+
+      <section className="card">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-surface-line-soft">
+          <div>
+            <h3 className="text-[15px] font-semibold text-ink">Who's coming · {fmtDate(day)}</h3>
+            <p className="text-[12.5px] text-ink-2 mt-0.5">
+              {over
+                ? 'This day is over. Correct any hours in Check-ins or Timesheets.'
+                : `Check-in opens ${ONDAY.EARLY_IN_H} hours before each shift. Checking out sends the hours for approval.`}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              className="field w-52 py-1.5 text-[13px]"
+              type="search"
+              value={query}
+              placeholder="Filter by name…"
+              aria-label="Filter by name"
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={!toRemind.length || over || !!why}
+              title={why || 'Asks everyone confirmed who has not said they are on their way'}
+              onClick={() => remind(toRemind)}
+            >
+              <Icon name="bell" decorative className="icon-sm" /> Send reminders · {over ? 0 : toRemind.length}
+            </button>
+          </div>
+        </div>
+
+        {shown.length ? (
+          <div className="overflow-x-auto">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Worker</th>
+                  <th>Contact</th>
+                  <th>Role and time</th>
+                  <th>Status</th>
+                  <th>On their way</th>
+                  <th>On site</th>
+                  <th style={{ width: 160 }}>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((r) => {
+                  const m = assignmentMeta(r.a);
+                  const waiting = r.presence === 'expected' || r.presence === 'late';
+                  const standby = r.a.confirmation === 'standby';
+                  return (
+                    <tr key={r.key}>
+                      <td>
+                        <Link to={`/staff/${r.emp.id}`} className="flex items-center gap-2.5 no-underline group">
+                          <Avatar hue={r.emp.hue} initials={r.emp.initials} size={28} />
+                          <span className="text-[13.5px] text-ink group-hover:text-accent">{r.emp.name}</span>
+                        </Link>
+                      </td>
+                      <td className="text-[12.5px]">
+                        <a href={`tel:${r.emp.phone.replace(/\s+/g, '')}`} className="block text-ink-2 no-underline hover:text-accent whitespace-nowrap">
+                          {r.emp.phone}
+                        </a>
+                        <a href={`mailto:${r.emp.email}`} className="block text-ink-3 no-underline hover:text-accent">
+                          {r.emp.email}
+                        </a>
+                      </td>
+                      <td>
+                        <div className="text-[13px] text-ink">{r.split.role}</div>
+                        <div className="text-[12px] text-ink-3 tabular-nums">
+                          {fmtTime(r.start)}–{fmtTime(r.end)}
+                        </div>
+                      </td>
+                      <td>
+                        <Pill status={r.a.confirmation} label={m.label} tone={m.tone} hint={m.hint} />
+                      </td>
+                      <td className="text-[12.5px] text-ink-2">
+                        {r.a.onRoute === 'yes' ? (
+                          <>
+                            <Pill label="Yes" tone="healthy" hint={false} />
+                            <div className="text-[11px] text-ink-3 mt-0.5">{fmtTime(r.a.onRouteAt || '')}</div>
+                          </>
+                        ) : r.a.onRoute === 'asked' && waiting ? (
+                          <>
+                            <Pill label="Asked" tone="atRisk" hint={false} />
+                            <div className="text-[11px] text-ink-3 mt-0.5">{fmtTime(r.a.onRouteAt || '')}</div>
+                          </>
+                        ) : (
+                          <span className="text-ink-3">—</span>
+                        )}
+                      </td>
+                      <td className="text-[13px] tabular-nums">
+                        {r.presence === 'in' ? (
+                          <Pill label={`In ${fmtTime(r.clock!.actualIn!)}`} tone="healthy" hint={false} />
+                        ) : r.presence === 'out' ? (
+                          <span className="text-ink-2">
+                            {r.clock?.actualIn
+                              ? `${fmtTime(r.clock.actualIn)}–${r.clock.actualOut ? fmtTime(r.clock.actualOut) : 'no clock-out'}`
+                              : 'Worked, hours approved'}
+                          </span>
+                        ) : r.presence === 'late' ? (
+                          over ? (
+                            <span className="text-ink-3">No check-in</span>
+                          ) : (
+                            <Pill label={lateLabel(r.lateBy)} tone={r.lateBy >= 10 ? 'critical' : 'atRisk'} hint={false} />
+                          )
+                        ) : r.presence === 'no-show' ? (
+                          <span className="text-ink-3">Did not arrive</span>
+                        ) : (
+                          <span className="text-ink-3">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="flex items-center justify-end gap-1.5">
+                          {r.presence === 'in' ? (
+                            <button type="button" className="btn btn-secondary btn-sm" disabled={!!why} title={why || undefined} onClick={() => doOut(r)}>
+                              Check out
+                            </button>
+                          ) : waiting || standby ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={!r.canClock || !!why}
+                              title={why || (r.canClock ? undefined : 'Not open for check-in at this time')}
+                              onClick={() => doIn(r)}
+                            >
+                              Check in
+                            </button>
+                          ) : null}
+                          <MenuButton
+                            label={`More for ${r.emp.name}`}
+                            items={[
+                              ...(waiting && r.a.confirmation === 'confirmed' && r.a.onRoute !== 'yes' && !over
+                                ? [
+                                    {
+                                      label: 'Mark on their way',
+                                      icon: 'checkCircle',
+                                      onSelect: () => {
+                                        EV.setOnRoute(ev.id, r.split.id, [r.emp.id], 'yes');
+                                      },
+                                    },
+                                    { label: 'Send reminder', icon: 'bell', onSelect: () => remind([r]) },
+                                  ]
+                                : []),
+                              { label: 'Change status…', icon: 'edit', onSelect: () => setStatusOf(r) },
+                            ]}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            iconName="users"
+            title={query ? 'Nobody matches that name' : 'Nobody assigned to this day'}
+            body={query ? 'Clear the filter to see everyone.' : 'Assign staff in Shifts & staffing and they appear here.'}
+          />
+        )}
+      </section>
+
+      {statusOf ? (
+        <StatusDialog
+          ids={[statusOf.emp.id]}
+          split={statusOf.split}
+          onClose={() => setStatusOf(null)}
+          onSaved={() => setStatusOf(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const lateLabel = (mins: number): string =>
+  mins < 60 ? `${mins} min late` : `${Math.floor(mins / 60)}h ${mins % 60}m late`;
 
 /* ==========================================================================
    TAB: Check-ins
@@ -2336,6 +2919,39 @@ function DetailsTab({ ev, onDialog }: { ev: EpEvent; onDialog: (d: Dialog) => vo
             <Icon name="edit" decorative className="icon-sm" />{' '}
             {ev.additionalInfo ? 'Edit information' : 'Add information'}
           </button>
+        </div>
+      </section>
+
+      <section className="card lg:col-span-2">
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-surface-line-soft">
+          <div>
+            <h3 className="text-[15px] font-semibold text-ink">Debrief</h3>
+            <p className="text-[12.5px] text-ink-2 mt-0.5">
+              {ev.debrief
+                ? `Last saved ${fmtDate(ev.debrief.savedAt)}${ev.debrief.savedBy ? ` by ${ev.debrief.savedBy}` : ''}.`
+                : 'What changed on the day, and what to charge or do differently next time.'}
+            </p>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onDialog({ kind: 'debrief' })}>
+            <Icon name={ev.debrief ? 'edit' : 'plus'} decorative className="icon-sm" />{' '}
+            {ev.debrief ? 'Edit debrief' : 'Add debrief'}
+          </button>
+        </div>
+        <div className="px-4 py-3.5">
+          {ev.debrief ? (
+            <dl className="grid sm:grid-cols-2 gap-x-6 gap-y-3.5">
+              {DEBRIEF_FIELDS.filter((f) => ev.debrief![f.key]).map((f) => (
+                <div key={f.key}>
+                  <dt className="text-[12.5px] font-medium text-ink-3">{f.label}</dt>
+                  <dd className="text-[13.5px] text-ink-2 leading-relaxed whitespace-pre-line mt-0.5">
+                    {ev.debrief![f.key]}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-[13.5px] text-ink-3 italic">No debrief yet.</p>
+          )}
         </div>
       </section>
 
@@ -3446,6 +4062,72 @@ function InfoDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
   );
 }
 
+/** The live form's five questions, in its order. */
+const DEBRIEF_FIELDS: { key: keyof EV.DebriefAnswers; label: string }[] = [
+  { key: 'extras', label: 'Additional equipment or service sent' },
+  { key: 'scheduleChanges', label: 'Changes to confirmed schedule' },
+  { key: 'charges', label: 'Additional charges' },
+  { key: 'overall', label: 'Overall feedback' },
+  { key: 'client', label: 'Client feedback' },
+];
+
+function DebriefDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (kept: boolean) => void }) {
+  const ev = useEvent();
+  const [answers, setAnswers] = useState<EV.DebriefAnswers>({
+    extras: ev.debrief?.extras ?? '',
+    scheduleChanges: ev.debrief?.scheduleChanges ?? '',
+    charges: ev.debrief?.charges ?? '',
+    overall: ev.debrief?.overall ?? '',
+    client: ev.debrief?.client ?? '',
+  });
+  const any = Object.values(answers).some((v) => v.trim());
+
+  return (
+    <Modal
+      title="Event debrief"
+      width={560}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!any && !ev.debrief}
+            onClick={() => {
+              EV.setDebrief(ev.id, answers, ROLES.actingActor().name);
+              onSaved(any);
+            }}
+          >
+            Save debrief
+          </button>
+        </>
+      }
+    >
+      <div className="grid gap-3.5">
+        {DEBRIEF_FIELDS.map((f) => (
+          <label key={f.key} className="block">
+            <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">{f.label}</span>
+            <textarea
+              className="field"
+              rows={2}
+              value={answers[f.key]}
+              onChange={(e) => setAnswers({ ...answers, [f.key]: e.target.value })}
+            />
+            {f.key === 'charges' ? (
+              <span className="block text-[11.5px] text-ink-3 mt-1">
+                A note only. To bill it, add it to the WOF as a variation.
+              </span>
+            ) : null}
+          </label>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
 function NoteDialog({
   empId,
   splitId,
@@ -3735,7 +4417,7 @@ function downloadWhosComing(ev: EpEvent): number {
         rows.push([
           emp.name, emp.email, emp.phone, emp.office, emp.department,
           sh.label, fmtDate(sh.start), fmtTime(sh.start) ?? '', fmtTime(sh.end) ?? '',
-          sp.role, statusMeta(a.confirmation).label, a.note,
+          sp.role, assignmentMeta(a).label, a.note,
         ]);
       }),
     ),

@@ -67,6 +67,7 @@
 
 import { DAY_ENTRIES, EVENTS, EMPLOYEES, TEAM, NOW } from '@/data/db';
 import type { DayEntry, DayEntryStatus, DayStateKind } from '@/data/types';
+import { isOn } from './coverage';
 
 const KEY = 'eprosta.availability.v1';
 
@@ -471,8 +472,8 @@ export function conflicts(from?: string, to?: string): Conflict[] {
 
       sh.splits.forEach((sp) => {
         sp.assignments.forEach((a) => {
-          // A declined assignment is not a booking, so it cannot clash.
-          if (a.confirmation === 'declined') return;
+          // Somebody who said no, or was taken off, has no booking to clash with.
+          if (!isOn(a)) return;
           const sev = severityOf(a.employeeId, date);
           if (sev) {
             out.push(build(a.employeeId, date, sev, ev.id, ev.name, sh.id, sp.role));

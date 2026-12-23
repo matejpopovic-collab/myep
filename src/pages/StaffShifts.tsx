@@ -27,8 +27,10 @@ import { ConfirmDestructive } from '@/components/Modal';
 import { useToast } from '@/components/Toast';
 import { dayDiff, fmtDate, fmtDateTime, fmtRange, money, round2, timing } from '@/lib/format';
 import { NOW, event as eventById } from '@/data/db';
-import type { EpEvent, Shift, Split } from '@/data/types';
+import type { ConfirmationState, EpEvent, Shift, Split } from '@/data/types';
 import * as PORTAL from '@/lib/portal';
+import * as EV from '@/lib/events';
+import { isOn } from '@/lib/coverage';
 import { TONE_BG, TONE_HEX } from '@/lib/status';
 import { usePortalVersion } from '@/lib/useStore';
 
@@ -41,15 +43,24 @@ interface Row {
   event: EpEvent;
   shift: Shift;
   split: Split;
-  confirmation?: string;
+  confirmation?: ConfirmationState;
   /** Set on a declined row: what they gave up, which decides whether it is
       back on their open jobs or waiting on staffing to ask again. */
   declinedFrom?: string;
+  /** Why it came off, where somebody said. */
+  reason?: string;
+  onRoute?: 'asked' | 'yes' | null;
   application?: PORTAL.Application;
 }
 
 const hoursOf = (r: { start: string; end: string }) =>
   Math.round(((+new Date(r.end) - +new Date(r.start)) / 3600000) * 10) / 10;
+
+/** From twelve hours before the start until the end: when "on my way" means something. */
+const settingOffTime = (r: { start: string; end: string }): boolean => {
+  const now = Date.now();
+  return now >= +new Date(r.start) - 12 * 3600000 && now <= +new Date(r.end);
+};
 
 export default function StaffShiftsPage() {
   const toast = useToast();
@@ -71,6 +82,8 @@ export default function StaffShiftsPage() {
     split: a.split,
     confirmation: a.assignment.confirmation,
     declinedFrom: a.assignment.declinedFrom,
+    onRoute: a.assignment.onRoute,
+    reason: a.assignment.declineReason,
   }));
 
   const applied: Row[] = PORTAL.myApplications()
@@ -87,9 +100,10 @@ export default function StaffShiftsPage() {
   const past = all.filter((r) => new Date(r.end) < NOW).reverse();
   const rows = when === 'upcoming' ? upcoming : past;
 
-  const unconfirmed = upcoming.filter((r) => r.kind === 'booked' && r.confirmation !== 'confirmed');
-  const nextUp = upcoming.find((r) => r.kind === 'booked');
-  const hoursBooked = upcoming.filter((r) => r.kind === 'booked').reduce((s, r) => s + hoursOf(r), 0);
+  const unconfirmed = upcoming.filter((r) => r.kind === 'booked' && r.confirmation === 'awaiting');
+  const holds = (r: Row) => r.kind === 'booked' && !!r.confirmation && isOn({ confirmation: r.confirmation });
+  const nextUp = upcoming.find(holds);
+  const hoursBooked = upcoming.filter(holds).reduce((s, r) => s + hoursOf(r), 0);
 
   // Group unconfirmed booked shifts by event & role for bulk confirmation
   const unconfirmedGroupsMap = new Map<string, { eventId: string; eventName: string; roleName: string; count: number }>();
@@ -167,7 +181,7 @@ export default function StaffShiftsPage() {
         />
         <Kpi
           label="Applications open"
-          value={upcoming.filter((r) => r.kind === 'applied').length}
+          value={upcoming.filter((r) => r.kind === 'applied' && r.application?.status === 'applied').length}
           sub="Not booked work — a decision is still to come"
           tone="neutral"
         />
@@ -229,6 +243,15 @@ export default function StaffShiftsPage() {
                 rate={rate}
                 eventGroupUnconfirmedCount={groupCount}
                 onConfirm={() => confirm(r.split.id)}
+                onOnRoute={
+                  r.kind === 'booked' && settingOffTime(r)
+                    ? () => {
+                        EV.setOnRoute(r.event.id, r.split.id, [me.id], 'yes');
+                        rerender();
+                        toast('Thanks — staffing can see you are on your way.', { tone: 'healthy' });
+                      }
+                    : undefined
+                }
                 onConfirmAll={() =>
                   confirmAllForEvent(r.event.id, r.split.role, r.event.name, groupCount)
                 }
@@ -341,6 +364,7 @@ function ShiftCard({
   eventGroupUnconfirmedCount = 0,
   onConfirm,
   onConfirmAll,
+  onOnRoute,
   onWithdraw,
   onCancel,
 }: {
@@ -349,6 +373,8 @@ function ShiftCard({
   eventGroupUnconfirmedCount?: number;
   onConfirm: () => void;
   onConfirmAll?: () => void;
+  /** Offered only from a few hours before the shift until it ends. */
+  onOnRoute?: () => void;
   onWithdraw: () => void;
   onCancel: () => void;
 }) {
@@ -421,6 +447,10 @@ function ShiftCard({
             <Icon name="trendUp" decorative className="icon-sm" /> See what you were paid
           </Link>
         </div>
+      ) : r.kind === 'applied' && r.application?.status === 'rejected' ? (
+        <div className="mt-3.5 pt-3.5 border-t border-surface-line-soft text-[12.5px] text-ink-3">
+          You were not selected for this one.{r.application.rejectReason ? ` ${r.application.rejectReason}` : ''}
+        </div>
       ) : r.kind === 'applied' ? (
         <div className="flex items-center gap-2 mt-3.5 pt-3.5 border-t border-surface-line-soft">
           <button type="button" className="btn btn-secondary btn-sm" onClick={onWithdraw}>
@@ -441,13 +471,39 @@ function ShiftCard({
             <>
               <span className="text-[12.5px] text-ink-2 inline-flex items-center gap-1.5">
                 <Icon name="checkCircle" decorative className="icon-sm" />
-                Confirmed. Turn up at {r.split.pickupTime || 'the time above'}.
+                {r.onRoute === 'yes'
+                  ? 'Thanks — we know you are on your way.'
+                  : `Confirmed. Turn up at ${r.split.pickupTime || 'the time above'}.`}
+              </span>
+              {onOnRoute && r.onRoute !== 'yes' ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={onOnRoute}>
+                  I'm on my way
+                </button>
+              ) : null}
+              <div className="flex-1" />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
+                I can no longer do this
+              </button>
+            </>
+          ) : r.confirmation === 'standby' ? (
+            <>
+              <span className="text-[12.5px] text-ink-2">
+                You are in reserve. Keep the day free — we will tell you if you are needed.
               </span>
               <div className="flex-1" />
               <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
                 I can no longer do this
               </button>
             </>
+          ) : r.confirmation === 'cancelled' ? (
+            <span className="text-[12.5px] text-ink-3">
+              EP Team took you off this shift. It does not count against you.
+              {r.reason ? ` ${r.reason}` : ''}
+            </span>
+          ) : r.confirmation === 'no-show' ? (
+            <span className="text-[12.5px] text-ink-3">
+              Recorded as not attended. Contact staffing if that is wrong.
+            </span>
           ) : r.confirmation === 'declined' ? (
             <span className="text-[12.5px] text-ink-3">
               {/* Only one of these is true, and which one depends on what they
@@ -487,6 +543,11 @@ function ShiftCard({
 }
 
 function StatusPill({ r }: { r: Row }) {
+  if (r.kind === 'applied' && r.application?.status === 'rejected')
+    return <Pill label="Not selected" tone="neutral" hint={false} />;
+  if (r.confirmation === 'standby') return <Pill status="standby" />;
+  if (r.confirmation === 'cancelled') return <Pill label="Cancelled by EP Team" tone="neutral" hint={false} />;
+  if (r.confirmation === 'no-show') return <Pill status="no-show" />;
   if (r.kind === 'applied') {
     return (
       <Pill

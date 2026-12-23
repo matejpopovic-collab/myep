@@ -364,8 +364,15 @@ export function PageHeader({
   subtitle,
   actions,
   crumbs,
+  facts,
+  badges,
 }: {
   title: string;
+  /** State pills beside the title — what is true of it now, not its details. */
+  badges?: ReactNode;
+  /** A row of `Fact`s on its own full-width line, for a header whose buttons
+      would otherwise squeeze it. A short row can go in `subtitle` instead. */
+  facts?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
   crumbs?: Crumb[];
@@ -373,9 +380,12 @@ export function PageHeader({
   return (
     <>
       {crumbs ? <Breadcrumb trail={crumbs} /> : null}
-      <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
+      <div className={`flex flex-wrap items-start justify-between gap-4 ${facts ? 'mb-1.5' : 'mb-5'}`}>
         <div className="min-w-0">
-          <h1 className="text-[22px] font-bold text-ink leading-tight tracking-tight">{title}</h1>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <h1 className="text-[22px] font-bold text-ink leading-tight tracking-tight">{title}</h1>
+            {badges}
+          </div>
           {/* Prose stays a measured paragraph; anything structured (a row of
               facts, controls) gets a block of its own — a <p> cannot hold divs. */}
           {subtitle == null || subtitle === false ? null : typeof subtitle === 'string' ? (
@@ -386,6 +396,7 @@ export function PageHeader({
         </div>
         {actions ? <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div> : null}
       </div>
+      {facts ? <div className="mb-5">{facts}</div> : null}
     </>
   );
 }
