@@ -378,6 +378,19 @@ ok('the days and headcounts came across intact',
    W.deployments(job).every((d) => d.shifts === W.deployments(job)[0].shifts));
 ok('copying onto its own place is a no-op, not a double',
    W.copyDeploymentToPlaces(job, key, [farm.id]).length === 0);
+{
+  // The same place in ANOTHER area is a real copy. Undone after, so the
+  // sections below still see the three blocks they expect.
+  const was = { lines: [...job.lines], patterns: [...job.patterns] };
+  const src = W.deployments(job)[0];
+  const across = W.copyDeploymentToPlaces(job, key, [farm.id, farm.id], undefined, 'Another area');
+  const dest = W.deployments(job).find((d) => d.area === 'Another area');
+  ok('the same place can be copied into another area, once', across.length === src.lines.length + src.items.length &&
+     dest && dest.placeId === farm.id && dest.shifts === src.shifts);
+  ok('  · and the one it came from is untouched', W.deployments(job)[0].shifts === src.shifts);
+  job.lines = was.lines;
+  job.patterns = was.patterns;
+}
 
 /* ========================================================================== */
 section('12. Grouping is what the grid draws');

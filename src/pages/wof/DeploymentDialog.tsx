@@ -1800,6 +1800,8 @@ export function CopyDeploymentDialog({
 }) {
   const toast = useToast();
   const view = W.deployments(w).find((d) => d.key === deploymentKey);
+  const [area, setArea] = useState(view?.area ?? '');
+  const [newArea, setNewArea] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [newPlace, setNewPlace] = useState('');
 
@@ -1809,26 +1811,68 @@ export function CopyDeploymentDialog({
 
   if (!view) return null;
 
-  const others = (w.places || []).filter((pl) => pl.id !== view.placeId);
+  /* '' stands for "across the site", which has no place of its own. */
+  const sourcePlace = view.placeId || '';
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const all = W.deployments(w);
+  const areas = [...new Set([view.area, ...all.map((d) => d.area)])];
+  // Typed over an area the job already has: use that one, so a capital letter
+  // does not split the band in two on the client's document.
+  const typedArea = areas.find((a) => same(a, newArea)) ?? newArea.trim();
+  const toArea = area === NEW_AREA ? typedArea : area;
+  const sameArea = toArea === view.area;
+
+  // Only the block being copied is ruled out, and only in its own area.
+  const places = [
+    ...(sourcePlace ? [] : [{ id: '', name: view.placeName }]),
+    ...(w.places || []),
+  ].filter((pl) => !(sameArea && pl.id === sourcePlace));
+  const here = (placeId: string) =>
+    all.some((d) => d.area === toArea && (d.placeId || '') === placeId && (d.lines.length || d.items.length));
+
+  const typedPlace = newPlace.trim() ? (w.places || []).find((pl) => same(pl.name, newPlace)) : undefined;
+  const typedIsSource = sameArea && !!typedPlace && typedPlace.id === sourcePlace;
+  const ticked = places.filter((pl) => picked.includes(pl.id));
+  const names = [
+    ...ticked.map((pl) => pl.name),
+    ...(newPlace.trim() && !typedIsSource && !ticked.some((pl) => pl.id === typedPlace?.id)
+      ? [typedPlace?.name ?? newPlace.trim()]
+      : []),
+  ];
+  const total = names.length * view.value;
+
   const toggle = (id: string) =>
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
-  const perPlace = view.value;
+  /* Another area usually means the same place in it, so that is ticked - until
+     the operator has picked something themselves. */
+  const pickArea = (next: string) => {
+    setArea(next);
+    if (next === view.area) setPicked((prev) => prev.filter((id) => id !== sourcePlace));
+    else if (!picked.length && !newPlace.trim()) setPicked([sourcePlace]);
+  };
+
+  const block = !toArea
+    ? 'Name the new area.'
+    : typedIsSource
+      ? 'That is the place you are copying from. Name another place, or choose another area.'
+      : !names.length
+        ? 'Choose at least one place.'
+        : null;
+
   const commit = () => {
-    const ids = [...picked];
+    if (block) return;
+    const ids: (string | null)[] = ticked.map((pl) => pl.id || null);
     if (newPlace.trim()) ids.push(W.addPlace(w, newPlace).id);
-    if (!ids.length) return;
-    const made = W.copyDeploymentToPlaces(w, deploymentKey, ids, ROLES.actingActor());
+    const made = W.copyDeploymentToPlaces(w, deploymentKey, ids, ROLES.actingActor(), toArea);
     onClose();
     toast(
       made.length
-        ? `Copied to ${countLabel(ids.length, 'place')} - ${countLabel(made.length, 'line')} added.`
+        ? `Copied to ${toArea}: ${names.join(', ')}. ${countLabel(made.length, 'line')} added.`
         : 'Nothing was copied.',
       { tone: made.length ? 'healthy' : 'critical' },
     );
   };
-
-  const total = (picked.length + (newPlace.trim() ? 1 : 0)) * perPlace;
 
   return (
     <Modal
@@ -1840,69 +1884,107 @@ export function CopyDeploymentDialog({
           <button type="button" className="btn btn-secondary" data-close onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!picked.length && !newPlace.trim()}
-            onClick={commit}
-          >
-            {total ? `Copy - ${money(total, { pence: false })}` : 'Copy'}
+          <button type="button" className="btn btn-primary" disabled={!!block} title={block || undefined} onClick={commit}>
+            {names.length ? `Copy - ${money(total, { pence: false })}` : 'Copy'}
           </button>
         </>
       }
     >
       <div className="well p-3 mb-4">
-        <p className="text-[13px] text-ink">
-          <strong>{view.area}</strong> - {view.placeName}
-        </p>
-        <p className="text-[12px] text-ink-3 mt-0.5">
-          {countLabel(view.columns.length, 'shift pattern')} ·{' '}
-          {countLabel(view.lines.length, 'line')} · {countLabel(view.shifts, 'shift')} ·{' '}
-          {money(view.value, { pence: false })}
+        <dl className="grid grid-cols-2 gap-3">
+          <div className="min-w-0">
+            <dt className="text-[11px] font-bold uppercase tracking-wider text-ink-3">From area</dt>
+            <dd className="text-[13.5px] font-semibold text-ink break-words">{view.area}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-[11px] font-bold uppercase tracking-wider text-ink-3">Place</dt>
+            <dd className="text-[13.5px] font-semibold text-ink break-words">{view.placeName}</dd>
+          </div>
+        </dl>
+        <p className="text-[12px] text-ink-3 mt-2">
+          {countLabel(view.columns.length, 'shift pattern')} · {countLabel(view.lines.length, 'staff line')} ·{' '}
+          {countLabel(view.shifts, 'shift')} ·{' '}
+          {view.items.length
+            ? `staff ${money(view.staffValue, { pence: false })} + kit and services ${money(view.itemValue, { pence: false })}`
+            : money(view.value, { pence: false })}
         </p>
       </div>
 
-      <p className="text-[13px] text-ink-2 leading-relaxed mb-3">
-        The same patterns, roles, days and headcounts, at another place. Adjust the counts afterwards in the
-        quote - copying gets the shape right, and the shape is most of the typing.
-      </p>
-      {others.length ? (
-        <div
-          className="rounded-[10px] border overflow-hidden mb-3"
-          style={{ borderColor: 'var(--surface-line)' }}
-        >
-          {others.map((pl) => (
-            <label
-              key={pl.id}
-              className="flex items-center gap-2.5 px-3 py-2 cursor-pointer border-b last:border-b-0"
-              style={{
-                borderColor: 'var(--surface-line-soft)',
-                background: picked.includes(pl.id) ? 'var(--accent-soft)' : undefined,
-              }}
-            >
-              <input type="checkbox" checked={picked.includes(pl.id)} onChange={() => toggle(pl.id)} />
-              <span className="flex-1 text-[13.5px] text-ink">{pl.name}</span>
-              <span className="text-[12px] text-ink-3 tabular-nums">
-                {money(perPlace, { pence: false })}
-              </span>
-            </label>
-          ))}
-        </div>
-      ) : (
-        <p className="text-[13px] text-ink-3 mb-3">
-          This job has no other places yet. Name one below and it will be added to the register.
-        </p>
-      )}
-
       <label className="block">
-        <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Or a new place</span>
+        <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Copy into area</span>
+        <select className="field" value={area} onChange={(e) => pickArea(e.target.value)}>
+          {areas.map((a) => (
+            <option key={a} value={a}>
+              {a}
+              {a === view.area ? ' (same area)' : ''}
+            </option>
+          ))}
+          <option value={NEW_AREA}>+ New area...</option>
+        </select>
+      </label>
+      {area === NEW_AREA ? (
+        <input
+          className="field mt-2"
+          aria-label="Name the new area"
+          placeholder="Name the area, e.g. White car parks"
+          autoFocus
+          value={newArea}
+          onChange={(e) => setNewArea(e.target.value)}
+        />
+      ) : null}
+
+      <fieldset className="min-w-0 mt-4">
+        <legend className="block text-[12.5px] font-medium text-ink-2 mb-1.5">
+          {places.length ? 'At which places?' : 'At which place?'}
+        </legend>
+        {places.length ? (
+          <div
+            className="rounded-[10px] border overflow-hidden mb-2"
+            style={{ borderColor: 'var(--surface-line)' }}
+          >
+            {places.map((pl) => (
+              <label
+                key={pl.id}
+                className="flex items-center gap-2.5 px-3 py-2 cursor-pointer border-b last:border-b-0"
+                style={{
+                  borderColor: 'var(--surface-line-soft)',
+                  background: picked.includes(pl.id) ? 'var(--accent-soft)' : undefined,
+                }}
+              >
+                <input type="checkbox" checked={picked.includes(pl.id)} onChange={() => toggle(pl.id)} />
+                <span className="flex-1 min-w-0 text-[13.5px] text-ink break-words">{pl.name}</span>
+                {here(pl.id) ? (
+                  <span className="text-[12px] text-ink-3 text-right">already has a deployment, adds to it</span>
+                ) : null}
+              </label>
+            ))}
+          </div>
+        ) : null}
         <input
           className="field"
-          placeholder="e.g. Gravel Track"
+          aria-label="New place"
+          placeholder={`${places.length ? 'Or a new place' : 'New place'}, e.g. Gravel Track`}
           value={newPlace}
           onChange={(e) => setNewPlace(e.target.value)}
         />
-      </label>
+      </fieldset>
+
+      {names.length && toArea ? (
+        <div className="well p-3 mt-4" aria-live="polite">
+          <div className="text-[12px] text-ink-3 mb-1">Will be added to the quote as</div>
+          {names.map((n) => (
+            <div key={n} className="text-[13px] text-ink break-words">
+              {toArea} <span className="text-ink-3">›</span> <strong>{n}</strong>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className={`text-[12px] mt-2 ${typedIsSource ? 'text-status-critical' : 'text-ink-3'}`}>
+          {typedIsSource
+            ? block
+            : 'Same patterns, roles, days, headcounts and kit. You can change the counts in the quote afterwards.'}
+        </p>
+      )}
     </Modal>
   );
 }

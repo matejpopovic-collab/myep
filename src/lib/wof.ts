@@ -5793,25 +5793,31 @@ export function deployments(w: Wof, source?: LineSource): DeploymentView[] {
  * an operator duplicates a block they have already checked, rather than a
  * places x windows x roles multi-select generating cells that were never real.
  * Deleting seven wrong lines is worse than adding eleven right ones.
+ *
+ * `toArea` puts the copies in another area; left off, they stay in the one
+ * they came from. A `null` place is "across the site".
  */
 export function copyDeploymentToPlaces(
   w: Wof,
   key: string,
-  placeIds: string[],
+  placeIds: (string | null)[],
   actor: Actor = OPERATOR,
+  toArea?: string,
 ): LineItem[] {
   const view = deployments(w).find((d) => d.key === key);
   if (!view || !placeIds.length) return [];
+  const area = (toArea ?? '').trim() || view.area;
+  const isSource = (id: string | null) => area === view.area && (id || null) === (view.placeId || null);
 
   const made: LineItem[] = [];
-  placeIds.forEach((placeId) => {
+  [...new Set(placeIds)].forEach((placeId) => {
     // Copying onto the place it came from would double that car park's cover
     // without anybody asking for it.
-    if (placeId === view.placeId) return;
+    if (isSource(placeId)) return;
     const added = addDeployment(
       w,
       {
-        area: view.area,
+        area,
         placeId,
         columns: view.columns.map((c) => ({
           shiftPatternId: c.pattern.shiftPatternId,
@@ -5845,13 +5851,13 @@ export function copyDeploymentToPlaces(
 
   if (made.length) {
     const names = placeIds
-      .filter((id) => id !== view.placeId)
-      .map((id) => (w.places || []).find((pl) => pl.id === id)?.name)
+      .filter((id) => !isSource(id))
+      .map((id) => (id ? (w.places || []).find((pl) => pl.id === id)?.name : 'Across the site'))
       .filter(Boolean)
       .join(', ');
     const value = made.reduce((s, l) => s + lineValue(l), 0);
     const what =
-      `${view.area} — ${view.placeName} copied to ${names || 'other places'}: ` +
+      `${view.area} — ${view.placeName} copied to ${area === view.area ? '' : `${area} — `}${names || 'other places'}: ` +
       `${countLabel(made.length, 'line')}, ${money(value)}`;
     record(w, { stage: w.stage, note: what }, actor);
     noteChange(w, made[0].source === 'variation' ? 'variation' : 'quote', what, actor);
