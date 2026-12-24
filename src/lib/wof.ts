@@ -1877,7 +1877,9 @@ export function deposit(w: Wof): DepositView {
         : jt
           ? jt.depositPct
           : 0;
-  const due = round2(quoteValue(w) * (pct / 100));
+  // A job invoiced with its deposit never asked for was billed in full, so
+  // there is no longer a deposit to chase.
+  const due = billedWithoutDeposit(w) ? 0 : round2(quoteValue(w) * (pct / 100));
   const received = w.deposit && w.deposit.receivedAt ? (w.deposit.amount ?? due) : 0;
   return {
     pct, due, received,
@@ -1885,6 +1887,43 @@ export function deposit(w: Wof): DepositView {
     ref: w.deposit ? w.deposit.ref : null,
     outstanding: round2(due - received),
   };
+}
+
+/** Invoiced in full because the deposit was neither taken nor invoiced. */
+function billedWithoutDeposit(w: Wof): boolean {
+  if (!w.invoice || w.stage === 'cancelled' || w.deposit?.receivedAt || billingDoc(w, 'deposit')) return false;
+  const inv = billingDoc(w, 'invoice');
+  return !!inv && !inv.lines.some((l) => l.value < 0);
+}
+
+export interface DepositCredit {
+  /** Ex VAT, what comes off the final invoice. */
+  amount: number;
+  /** `expected`: not billed yet, but there is still time to. */
+  state: 'received' | 'invoiced' | 'expected' | 'none';
+}
+
+/**
+ * What the deposit takes off the final invoice.
+ *
+ * What was actually received, not what was asked for: a short payment leaves
+ * the rest to be billed. An invoice the client is holding unpaid still comes
+ * off, or they would be billed for it twice. A deposit nobody invoiced comes
+ * off only while it still could be; `atInvoice` asks about that moment.
+ */
+export function depositCredit(w: Wof, { atInvoice = false } = {}): DepositCredit {
+  const dep = deposit(w);
+  if (dep.receivedAt) return { amount: round2(dep.received), state: 'received' };
+  const doc = billingDoc(w, 'deposit');
+  if (doc) return { amount: doc.net, state: 'invoiced' };
+  if (dep.due > 0 && !atInvoice) return { amount: dep.due, state: 'expected' };
+  return { amount: 0, state: 'none' };
+}
+
+/** The final invoice before VAT: as issued, or as it stands so far. */
+export function finalBalance(w: Wof): number {
+  const inv = w.invoice && w.stage !== 'cancelled' ? billingDoc(w, 'invoice') : null;
+  return inv ? inv.net : round2(contractValue(w) - depositCredit(w).amount);
 }
 
 export interface CashflowRow {
@@ -1920,13 +1959,14 @@ export function cashflow(w: Wof): Cashflow {
   const termsDays = (cl && cl.termsDays) || 30;
   const inv = w.invoice || null;
 
-  const balanceDue = round2(contractValue(w) - dep.due);
+  const balanceDue = finalBalance(w);
+  const depositAmount = depositCredit(w).amount;
   const projectedDue = inv && inv.dueAt ? inv.dueAt : addDays(w.end, termsDays + 7);
 
   const rows: CashflowRow[] = [];
-  if (dep.due > 0) {
+  if (depositAmount > 0) {
     rows.push({
-      kind: 'deposit', label: `Deposit ${dep.pct}%`, amount: dep.due,
+      kind: 'deposit', label: `Deposit ${dep.pct}%`, amount: depositAmount,
       dueAt: w.orderedAt || w.start, received: dep.received > 0,
       receivedAt: dep.receivedAt, receivedAmount: dep.received,
     });
@@ -7881,7 +7921,7 @@ function writeInvoiceDoc(w: Wof, actor: Actor = OPERATOR, at?: string): BillingD
   const existing = billingDoc(w, 'invoice');
   if (existing) return existing;
 
-  const dep = deposit(w);
+  const credit = depositCredit(w, { atInvoice: true });
   const depDoc = billingDoc(w, 'deposit');
   const vars = variationValue(w);
   const lastVar = currentVersion(w, 'variation');
@@ -7897,13 +7937,13 @@ function writeInvoiceDoc(w: Wof, actor: Actor = OPERATOR, at?: string): BillingD
       value: vars,
     });
   }
-  if (dep.due > 0) {
+  if (credit.amount > 0) {
     lines.push({
-      label: 'Less deposit',
+      label: credit.state === 'received' ? 'Less deposit received' : 'Less deposit invoiced, not yet paid',
       detail: depDoc
         ? `Deposit invoice ${depDoc.number}${depDoc.paidAt ? `, paid ${fmtDate(depDoc.paidAt)}` : ''}`
-        : `${dep.pct}% deposit`,
-      value: -dep.due,
+        : `${deposit(w).pct}% deposit`,
+      value: -credit.amount,
     });
   }
 
@@ -8784,9 +8824,9 @@ export function clientTasks(w: Wof): ClientTask[] {
     out.push({
       id: 'invoice',
       label: overdue ? `Invoice ${w.invoice.number} is overdue` : `Pay invoice ${w.invoice.number}`,
-      detail: `${money(round2(contractValue(w) - dep.due), { pence: false })} due ${new Date(w.invoice.dueAt).toDateString().slice(4)}.`,
+      detail: `${money(finalBalance(w), { pence: false })} + VAT due ${new Date(w.invoice.dueAt).toDateString().slice(4)}.`,
       tone: overdue ? 'critical' : 'atRisk',
-      amount: round2(contractValue(w) - dep.due),
+      amount: finalBalance(w),
       dueAt: w.invoice.dueAt,
       overdue,
     });

@@ -40,6 +40,7 @@ export function AdvanceDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
   const kitOnlyOrder = target === 'order' && !w.eventId && staffLines === 0;
   const willInvoice = target === 'invoice' && !w.invoice;
   const dep = W.deposit(w);
+  const credit = W.depositCredit(w, { atInvoice: true });
 
   return (
     <Modal
@@ -114,9 +115,14 @@ export function AdvanceDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
         <div className="mt-4 rounded-lg p-3" style={{ background: TONE_BG.info }}>
           <div className="text-[13px] font-semibold text-ink mb-1">This raises an invoice</div>
           <p className="text-[13px] text-ink-2 leading-relaxed">
-            For {money(W.contractValue(w) - dep.due, { pence: false })} — contract value of{' '}
+            For {money(W.contractValue(w) - credit.amount, { pence: false })} + VAT — contract value of{' '}
             {money(W.contractValue(w), { pence: false })}
-            {dep.due > 0 ? ` net of the ${dep.pct}% deposit` : ''} — due in{' '}
+            {credit.amount > 0
+              ? ` less the deposit ${credit.state === 'received' ? 'received' : 'invoiced, not yet paid'}`
+              : dep.due > 0
+                ? '. No deposit was invoiced, so this bills the full amount'
+                : ''}{' '}
+            — due in{' '}
             {clientById(w.clientId)?.termsDays} days.
           </p>
         </div>
@@ -1220,7 +1226,7 @@ export function DepositDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
       </p>
       <div className="space-y-4">
         <label className="block">
-          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Amount</span>
+          <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Amount received, before VAT</span>
           <input
             className="field"
             type="number"
@@ -1229,7 +1235,14 @@ export function DepositDialog({ w, onClose }: { w: W.Wof; onClose: () => void })
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
           />
-          {amtError ? <span className="block text-[11.5px] text-status-critical mt-1">{amtError}</span> : null}
+          {amtError ? (
+            <span className="block text-[11.5px] text-status-critical mt-1">{amtError}</span>
+          ) : (
+            <span className="block text-[11.5px] text-ink-3 mt-1.5 leading-relaxed">
+              {money(amtNum * (1 + W.VAT_RATE))} in the bank, including VAT. This is what comes off the final
+              invoice{amtNum < dep.due ? `, so the other ${money(dep.due - amtNum)} is billed there` : ''}.
+            </span>
+          )}
         </label>
         <label className="block">
           <span className="block text-[12.5px] font-medium text-ink-2 mb-1.5">Reference</span>

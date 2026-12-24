@@ -15,6 +15,8 @@
      5. THE PAGE SAYS SO — number, deduction, paid mark.
      6. SEEDED JOBS whose money already moved get their documents; the rest
         get none. Numbers survive a reload.
+     7. THE DEDUCTION IS WHAT WAS PAID - short payments, unpaid and never-raised
+        deposits all leave the client billed for the contract exactly once.
 
    Run:  node billing-tests.mjs
    ========================================================================== */
@@ -201,6 +203,40 @@ console.log('\n6. Seeded jobs, and a reload');
   eq('a reload keeps the deposit number', W.billingDoc(again, 'deposit').number, num);
   const mine = W.all().find((x) => x.id === w.id);
   eq('and a job raised here keeps both documents', W.billingDocs(mine).length, 2);
+}
+
+console.log('\n7. The final invoice deducts what the deposit actually came to');
+{
+  const contractOnce = (name, x) => {
+    const billed = r2(W.billingDocs(x).filter((d) => d.kind === 'invoice').reduce((s, d) => s + d.net, 0));
+    eq(name, r2(billed + W.depositCredit(x).amount), W.contractValue(x));
+    eq('  · the cash flow agrees', W.cashflow(x).expected, W.contractValue(x));
+  };
+
+  const short = job('Short deposit');
+  const asked = W.deposit(short).due;
+  const paid = r2(asked - 50);
+  W.recordDeposit(short, { amount: paid, ref: 'BACS 1' }, OPS);
+  eq('the balance carries the shortfall', W.finalBalance(short), r2(W.contractValue(short) - paid));
+  W.advance(short, { to: 'invoice', force: true }, OPS);
+  eq('a short deposit takes off what came in', W.billingDoc(short, 'invoice').lines.at(-1).value, -paid);
+  contractOnce('billed once in all', short);
+
+  const unpaid = job('Unpaid deposit');
+  W.raiseDepositInvoice(unpaid, OPS);
+  W.advance(unpaid, { to: 'invoice', force: true }, OPS);
+  const line = W.billingDoc(unpaid, 'invoice').lines.at(-1);
+  eq('an unpaid deposit invoice still comes off', line.value, -W.billingDoc(unpaid, 'deposit').net);
+  ok('and is not called received', /not yet paid/.test(line.label), line.label);
+  contractOnce('billed once in all', unpaid);
+
+  const never = job('Deposit never raised');
+  ok('a deposit is expected before invoicing', W.depositCredit(never).state === 'expected');
+  W.advance(never, { to: 'invoice', force: true }, OPS);
+  eq('never raised, so billed in full', W.billingDoc(never, 'invoice').net, W.contractValue(never));
+  ok('and it cannot be raised on top', !!W.xeroRaiseBlock(never, 'deposit'));
+  ok('nor chased', !W.clientTasks(never).some((t) => t.id === 'deposit'));
+  contractOnce('billed once in all', never);
 }
 
 console.log(failures ? `\n${failures} FAILED\n` : '\nAll billing-document checks passed.\n');

@@ -745,9 +745,9 @@ function PaymentsCard({ w, onOpen }: { w: W.Wof; onOpen: (which: W.BillingKind) 
   // Team — a variation typed this morning and not yet sent is neither theirs
   // to see nor theirs to pay.
   const contract = W.clientContractValue(w);
-  const balance = contract - dep.due;
   const depDoc = W.billingDoc(w, 'deposit');
   const invDoc = W.billingDoc(w, 'invoice');
+  const balance = invDoc ? invDoc.net : contract - W.depositCredit(w).amount;
 
   const row = (label: string, value: React.ReactNode, strong?: boolean) => (
     <div className="flex items-baseline justify-between gap-3 py-1.5 border-b border-surface-line-soft last:border-0">

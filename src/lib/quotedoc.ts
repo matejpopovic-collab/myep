@@ -878,7 +878,11 @@ export function billingDocumentHtml(w: W.Wof, d: W.BillingDoc, opts: DocOptions 
     <div class="h">Deposit</div>
     The deposit was billed on ${esc(depDoc.number)} (${money(W.billingGross(depDoc))} including VAT)${
       depDoc.paidAt ? ` and paid ${esc(fmtDateFull(depDoc.paidAt))}` : ''
-    }. It is deducted above; VAT on it was accounted for on that invoice.
+    }. ${
+      d.lines.some((l) => l.value < 0 && Math.abs(l.value + depDoc.net) > 0.005)
+        ? 'The amount received, before VAT, is deducted above.'
+        : 'It is deducted above; VAT on it was accounted for on that invoice.'
+    }
   </div>`
       : '';
 

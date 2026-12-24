@@ -164,11 +164,14 @@ function TotalRow({
   value,
   tone,
   bold,
+  pence = false,
 }: {
   label: string;
   value: number;
   tone?: Tone | null;
   bold?: boolean;
+  /** To the penny, for figures that have to match an invoice. */
+  pence?: boolean;
 }) {
   return (
     <div className="flex items-baseline justify-between gap-8">
@@ -177,7 +180,7 @@ function TotalRow({
         className={`tabular-nums ${bold ? 'text-[15px] font-bold' : 'text-[13px]'}`}
         style={{ color: tone ? TONE_HEX[tone] : 'var(--ink)' }}
       >
-        {money(value, { pence: false })}
+        {money(value, { pence })}
       </span>
     </div>
   );
@@ -926,7 +929,7 @@ function OverviewTab({
               }
             />
           ) : null}
-          <Row label="Balance" value={money(W.contractValue(w) - dep.due, { pence: false })} />
+          <Row label="Balance" value={money(W.finalBalance(w), { pence: false })} />
           <div className="flex-1 min-h-3" />
           <Link className="btn btn-secondary btn-sm w-full mt-3" to="/reports/cashflow">
             Cash flow forecast
@@ -1988,6 +1991,7 @@ function QuoteTab({ w, onDialog }: { w: W.Wof; onDialog: (d: Dialog) => void }) 
   const hasVars = flatVars.length > 0 || W.deployments(w, 'variation').length > 0;
   const priced = W.quoteLines(w).length > 0 || hasVars;
   const contract = W.contractValue(w);
+  const credit = W.depositCredit(w);
 
   return (
     <>
@@ -2187,8 +2191,8 @@ function QuoteTab({ w, onDialog }: { w: W.Wof; onDialog: (d: Dialog) => void }) 
               {hasVars ? <TotalRow label="Variations" value={W.variationValue(w)} /> : null}
               <div className="h-px bg-surface-line my-1" />
               <TotalRow label="Contract value" value={contract} bold />
-              {dep.due > 0 ? <TotalRow label={`Less deposit (${dep.pct}%)`} value={-dep.due} /> : null}
-              {dep.due > 0 ? <TotalRow label="Balance on invoice" value={contract - dep.due} bold /> : null}
+              {credit.amount > 0 ? <TotalRow label={`Less deposit (${dep.pct}%)`} value={-credit.amount} /> : null}
+              {credit.amount > 0 ? <TotalRow label="Balance on invoice" value={W.finalBalance(w)} bold /> : null}
             </div>
             <div className="well p-3 min-w-[260px] space-y-1.5">
               <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-1">
@@ -4107,10 +4111,10 @@ function TimesheetsTab({ w }: { w: W.Wof }) {
 function InvoiceTab({ w }: { w: W.Wof }) {
   const toast = useToast();
   const [confirmingPaid, setConfirmingPaid] = useState(false);
-  const dep = W.deposit(w);
   const cf = W.cashflow(w);
   const contract = W.contractValue(w);
-  const balance = round2(contract - dep.due);
+  const credit = W.depositCredit(w);
+  const balance = W.finalBalance(w);
   const client = clientById(w.clientId)!;
 
   if (!w.invoice) {
@@ -4127,9 +4131,10 @@ function InvoiceTab({ w }: { w: W.Wof }) {
               Invoicing follows job completion. When this WOF reaches the Balance invoice stage an invoice is raised
               for <strong>{money(balance, { pence: false })}</strong> — the contract value of{' '}
               {money(contract, { pence: false })} net of the{' '}
-              {dep.due > 0
-                ? `${dep.pct}% deposit of ${money(dep.due, { pence: false })}`
-                : 'deposit (none on this job)'}{' '}
+              {credit.amount > 0
+                ? `deposit of ${money(credit.amount, { pence: false })}`
+                : 'deposit (none on this job)'}
+              , plus VAT{' '}
               — due {client.termsDays} days from issue under this client's terms.
             </>
           }
@@ -4137,17 +4142,27 @@ function InvoiceTab({ w }: { w: W.Wof }) {
         <div className="card p-4 mt-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-3">Draft position</div>
           <div className="max-w-sm space-y-1.5">
-            <TotalRow label="Quote" value={W.quoteValue(w)} />
-            {W.variationValue(w) ? <TotalRow label="Variations" value={W.variationValue(w)} tone="atRisk" /> : null}
-            <TotalRow label="Contract value" value={contract} bold />
-            {dep.due > 0 ? (
+            <TotalRow pence label="Quote" value={W.quoteValue(w)} />
+            <TotalRow pence label="Variations" value={W.variationValue(w)} tone={W.variationValue(w) ? 'atRisk' : null} />
+            <TotalRow pence label="Contract value" value={contract} bold />
+            {credit.amount > 0 ? (
               <TotalRow
-                label={`Deposit ${dep.received ? 'received' : 'due'}`}
-                value={-dep.due}
-                tone={dep.received ? 'healthy' : 'atRisk'}
+                pence
+                label={
+                  credit.state === 'received'
+                    ? 'Less deposit received'
+                    : credit.state === 'invoiced'
+                      ? 'Less deposit invoiced, not yet paid'
+                      : 'Less deposit, not yet invoiced'
+                }
+                value={-credit.amount}
+                tone={credit.state === 'received' ? 'healthy' : 'atRisk'}
               />
             ) : null}
-            <TotalRow label="To invoice" value={balance} bold />
+            <TotalRow pence label="Balance before VAT" value={balance} />
+            <TotalRow pence label={`VAT at ${W.VAT_RATE * 100}%`} value={round2(balance * W.VAT_RATE)} />
+            <div className="h-px bg-surface-line my-1" />
+            <TotalRow pence label="Total to invoice" value={round2(balance + round2(balance * W.VAT_RATE))} bold />
           </div>
           <Provenance>
             Both invoices are raised in Xero, and the client pays on the invoice Xero sends. Payments come back
@@ -4159,6 +4174,21 @@ function InvoiceTab({ w }: { w: W.Wof }) {
   }
 
   const overdue = !w.invoice.paidAt && new Date(w.invoice.dueAt) < NOW;
+
+  // Read off the document that was issued, so this table and the invoice the
+  // client is holding cannot disagree.
+  const doc = w.stage !== 'cancelled' ? W.billingDoc(w, 'invoice') : null;
+  const lines: W.BillingLine[] = doc
+    ? [...doc.lines]
+    : [
+        { label: 'Contract value', detail: '', value: contract },
+        ...(credit.amount > 0 ? [{ label: 'Less deposit', detail: '', value: -credit.amount }] : []),
+      ];
+  if (doc && !lines.some((l) => l.label === 'Variations'))
+    lines.splice(1, 0, { label: 'Variations', detail: 'None', value: 0 });
+  const vatRate = doc?.vatRate ?? W.VAT_RATE;
+  const vat = round2(balance * vatRate);
+  const gross = round2(balance + vat);
 
   return (
     <>
@@ -4194,26 +4224,33 @@ function InvoiceTab({ w }: { w: W.Wof }) {
         </div>
         <table className="tbl">
           <tbody>
-            <tr>
-              <td className="text-ink-2">Contract value</td>
-              <td style={{ textAlign: 'right' }} className="tabular-nums">
-                {money(contract)}
-              </td>
-            </tr>
-            {dep.due > 0 ? (
-              <tr>
+            {lines.map((l, i) => (
+              <tr key={i}>
                 <td className="text-ink-2">
-                  Less deposit received {dep.receivedAt ? `(${fmtDate(dep.receivedAt)})` : ''}
+                  {l.label}
+                  {l.detail ? <span className="block text-[11.5px] text-ink-3">{l.detail}</span> : null}
                 </td>
                 <td style={{ textAlign: 'right' }} className="tabular-nums">
-                  −{money(dep.due)}
+                  {l.value < 0 ? `−${money(-l.value)}` : money(l.value)}
                 </td>
               </tr>
-            ) : null}
+            ))}
+            <tr>
+              <td className="text-ink-2">Total before VAT</td>
+              <td style={{ textAlign: 'right' }} className="tabular-nums">
+                {money(balance)}
+              </td>
+            </tr>
+            <tr>
+              <td className="text-ink-2">VAT at {vatRate * 100}%</td>
+              <td style={{ textAlign: 'right' }} className="tabular-nums">
+                {money(vat)}
+              </td>
+            </tr>
             <tr>
               <td className="text-ink font-semibold">Invoice total</td>
               <td style={{ textAlign: 'right' }} className="tabular-nums font-bold text-[15px]">
-                {money(balance)}
+                {money(gross)}
               </td>
             </tr>
           </tbody>
@@ -4252,7 +4289,7 @@ function InvoiceTab({ w }: { w: W.Wof }) {
           <ConfirmDestructive
             title={`Mark ${w.invoice.number} as paid?`}
             confirmLabel="Mark paid"
-            message={`This records ${money(balance)} as received against ${w.invoice.number}, updates the cash flow forecast, and closes the invoice.`}
+            message={`This records ${money(gross)} including VAT as received against ${w.invoice.number}, updates the cash flow forecast, and closes the invoice.`}
             onClose={() => setConfirmingPaid(false)}
             onConfirm={() => {
               W.markInvoicePaid(w);

@@ -52,7 +52,7 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
   }
   if (compact && !invoiceReached && !closed) {
     const stageNo = W.STEPS.findIndex((s) => s.id === 'invoice') + 1;
-    const balance = money(round2(W.contractValue(w) - dep.due), { pence: false });
+    const balance = money(W.finalBalance(w), { pence: false });
     summary.push(
       `Final invoice: about ${balance} + VAT, ${
         W.variationValue(w) ? 'including variations so far' : 'before any variations'
