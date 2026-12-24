@@ -687,7 +687,9 @@ function ProgressCard({ w }: { w: W.Wof }) {
             dep.due > 0
               ? dep.received
                 ? 'Deposit received.'
-                : `Deposit of ${money(dep.due, { pence: false })} outstanding.`
+                : W.billingDoc(w, 'deposit')
+                  ? `Deposit of ${money(dep.due, { pence: false })} outstanding.`
+                  : 'Deposit invoice to follow.'
               : 'No deposit required on your terms.'
           }`
         : 'EP Team confirms once your signature is in.',

@@ -826,7 +826,7 @@ function OverviewTab({
 
         <AllocationCallout w={w} onOpen={() => onTab('allocation')} />
 
-        <XeroBillingCard w={w} />
+        <XeroBillingCard w={w} onOpenInvoices={() => onTab('invoice')} />
 
       {/* 2 x 2: the job, who it is for, the money, and the switches ----------- */}
       <div className="grid gap-4 md:grid-cols-2">
@@ -1154,7 +1154,9 @@ function stageDetail(w: W.Wof): (sid: W.StepId) => string {
               dep.due > 0
                 ? dep.received
                   ? `Deposit ${money(dep.received, { pence: false })} received.`
-                  : `Deposit ${money(dep.due, { pence: false })} outstanding.`
+                  : `Deposit ${money(dep.due, { pence: false })} ${
+                      W.billingDoc(w, 'deposit') ? 'invoiced, not yet paid' : 'not yet invoiced'
+                    }.`
                 : "No deposit required under this client's terms."
             }`
           : 'Not yet confirmed as an order.';

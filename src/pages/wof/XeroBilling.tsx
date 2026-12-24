@@ -20,7 +20,12 @@ import * as W from '@/lib/wof';
 import * as ROLES from '@/lib/roles';
 import * as XERO from '@/lib/xero';
 
-export function XeroBillingCard({ w }: { w: W.Wof }) {
+/**
+ * `onOpenInvoices` puts the card in its Overview form: only the invoice that
+ * can be acted on now gets a full row, and the other is one line of text with
+ * a way through to the Invoice tab. Without it, both invoices show in full.
+ */
+export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoices?: () => void }) {
   const toast = useToast();
   const [raising, setRaising] = useState<W.BillingKind | null>(null);
   const [checking, setChecking] = useState(false);
@@ -31,6 +36,30 @@ export function XeroBillingCard({ w }: { w: W.Wof }) {
   // Nothing to bill before the client has signed — the deposit is a share of
   // an agreed figure, and there is none yet.
   if (!w.signoff && !W.billingDocs(w).length) return null;
+
+  const compact = !!onOpenInvoices;
+  const depDoc = W.billingDoc(w, 'deposit');
+  const closed = w.stage === 'cancelled' || w.stage === 'lost';
+  const depSettled = !!(depDoc?.paidAt || dep.receivedAt);
+  const invoiceReached = !!W.billingDoc(w, 'invoice') || (!closed && W.atLeast(w, 'invoice'));
+  const showDeposit = dep.due > 0 && (!compact || (!depSettled && (!closed || !!depDoc)));
+  const showFinal = !compact || invoiceReached;
+
+  const summary: string[] = [];
+  if (compact && dep.due > 0 && depSettled) {
+    const paidAt = depDoc?.paidAt || dep.receivedAt;
+    summary.push(`Deposit ${money(dep.received || dep.due)} + VAT paid${paidAt ? ` ${fmtDate(paidAt)}` : ''}.`);
+  }
+  if (compact && !invoiceReached && !closed) {
+    const stageNo = W.STEPS.findIndex((s) => s.id === 'invoice') + 1;
+    const balance = money(round2(W.contractValue(w) - dep.due), { pence: false });
+    summary.push(
+      `Final invoice: about ${balance} + VAT, ${
+        W.variationValue(w) ? 'including variations so far' : 'before any variations'
+      }. Raised at stage ${stageNo}.`,
+    );
+  }
+  if (!showDeposit && !showFinal && !summary.length) return null;
 
   const linked = W.billingDocs(w).some((d) => d.xero && !d.paidAt);
 
@@ -128,21 +157,33 @@ export function XeroBillingCard({ w }: { w: W.Wof }) {
         ) : null}
       </div>
       <div className="flex flex-wrap gap-3">
-        {dep.due > 0
+        {showDeposit
           ? row(
               'deposit',
-              `1 · Deposit (${dep.pct}%)`,
-              W.billingDoc(w, 'deposit'),
-              `${money(dep.due)} + VAT, raised at this stage. Allocation opens once Xero reports it paid.`,
+              compact ? `Deposit (${dep.pct}%)` : `1 · Deposit (${dep.pct}%)`,
+              depDoc,
+              `${money(dep.due)} + VAT. Allocation opens once Xero reports it paid.`,
             )
           : null}
-        {row(
-          'invoice',
-          dep.due > 0 ? '2 · Final invoice' : 'Invoice',
-          W.billingDoc(w, 'invoice'),
-          'Written when the job reaches the Balance invoice stage: the contract and variations, less the deposit.',
-        )}
+        {showFinal
+          ? row(
+              'invoice',
+              dep.due > 0 ? (compact ? 'Final invoice' : '2 · Final invoice') : 'Invoice',
+              W.billingDoc(w, 'invoice'),
+              'Written when the job reaches the Balance invoice stage: the contract and variations, less the deposit.',
+            )
+          : null}
       </div>
+      {compact ? (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 ${showDeposit || showFinal ? 'mt-3' : ''}`}
+        >
+          <p className="text-[12.5px] text-ink-3 leading-relaxed">{summary.join(' ')}</p>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenInvoices}>
+            See all invoicing
+          </button>
+        </div>
+      ) : null}
       {raising ? <RaiseXeroDialog w={w} kind={raising} onClose={() => setRaising(null)} /> : null}
     </div>
   );
