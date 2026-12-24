@@ -52,7 +52,7 @@ import {
   CloneDeploymentsDialog, CopyDeploymentDialog, DeploymentDialog,
 } from './wof/DeploymentDialog';
 import AllocationTab from './wof/AllocationTab';
-import { XeroBillingCard } from './wof/XeroBilling';
+import { FinalBreakdown, XeroBillingCard } from './wof/XeroBilling';
 import { DocActions, DocFileLine, SendBackDialog, UploadJobDocDialog } from './wof/DocFiles';
 import * as JF from '@/lib/jobfiles';
 import EventInfoTab from './wof/EventInfoTab';
@@ -164,14 +164,11 @@ function TotalRow({
   value,
   tone,
   bold,
-  pence = false,
 }: {
   label: string;
   value: number;
   tone?: Tone | null;
   bold?: boolean;
-  /** To the penny, for figures that have to match an invoice. */
-  pence?: boolean;
 }) {
   return (
     <div className="flex items-baseline justify-between gap-8">
@@ -180,7 +177,7 @@ function TotalRow({
         className={`tabular-nums ${bold ? 'text-[15px] font-bold' : 'text-[13px]'}`}
         style={{ color: tone ? TONE_HEX[tone] : 'var(--ink)' }}
       >
-        {money(value, { pence })}
+        {money(value, { pence: false })}
       </span>
     </div>
   );
@@ -444,7 +441,7 @@ export default function WofDetailPage() {
 
       <div className="flex flex-wrap gap-3 mb-5">
         <Kpi
-          label="Contract value"
+          label="Contract value, before VAT"
           value={money(W.contractValue(w), { pence: false })}
           sub={
             W.variationValue(w)
@@ -454,7 +451,7 @@ export default function WofDetailPage() {
           tone="info"
         />
         <Kpi
-          label="Cost to deliver"
+          label="Cost to deliver, before VAT"
           value={money(W.actualCost(w), { pence: false })}
           sub={
             W.timesheets(w).length
@@ -466,7 +463,7 @@ export default function WofDetailPage() {
           tone="neutral"
         />
         <Kpi
-          label="Margin"
+          label="Margin, before VAT"
           value={money(W.margin(w), { pence: false })}
           sub={`${W.marginPct(w)}% of contract value`}
           tone={marginTone(W.marginPct(w))}
@@ -4118,57 +4115,25 @@ function InvoiceTab({ w }: { w: W.Wof }) {
   const client = clientById(w.clientId)!;
 
   if (!w.invoice) {
+    // Before signing there is nothing to raise, so the billing card is absent
+    // and the quote's position stands on its own.
+    const billable = !!w.signoff || W.billingDocs(w).length > 0;
     return (
       <>
-        <div className="mb-4">
-          <XeroBillingCard w={w} />
-        </div>
-        <EmptyState
-          iconName="download"
-          title="Not yet invoiced"
-          body={
-            <>
-              Invoicing follows job completion. When this WOF reaches the Balance invoice stage an invoice is raised
-              for <strong>{money(balance, { pence: false })}</strong> — the contract value of{' '}
-              {money(contract, { pence: false })} net of the{' '}
-              {credit.amount > 0
-                ? `deposit of ${money(credit.amount, { pence: false })}`
-                : 'deposit (none on this job)'}
-              , plus VAT{' '}
-              — due {client.termsDays} days from issue under this client's terms.
-            </>
-          }
-        />
-        <div className="card p-4 mt-4">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-3">Draft position</div>
-          <div className="max-w-sm space-y-1.5">
-            <TotalRow pence label="Quote" value={W.quoteValue(w)} />
-            <TotalRow pence label="Variations" value={W.variationValue(w)} tone={W.variationValue(w) ? 'atRisk' : null} />
-            <TotalRow pence label="Contract value" value={contract} bold />
-            {credit.amount > 0 ? (
-              <TotalRow
-                pence
-                label={
-                  credit.state === 'received'
-                    ? 'Less deposit received'
-                    : credit.state === 'invoiced'
-                      ? 'Less deposit invoiced, not yet paid'
-                      : 'Less deposit, not yet invoiced'
-                }
-                value={-credit.amount}
-                tone={credit.state === 'received' ? 'healthy' : 'atRisk'}
-              />
-            ) : null}
-            <TotalRow pence label="Balance before VAT" value={balance} />
-            <TotalRow pence label={`VAT at ${W.VAT_RATE * 100}%`} value={round2(balance * W.VAT_RATE)} />
-            <div className="h-px bg-surface-line my-1" />
-            <TotalRow pence label="Total to invoice" value={round2(balance + round2(balance * W.VAT_RATE))} bold />
+        <XeroBillingCard w={w} />
+        {billable ? null : (
+          <div className="card p-4">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-3">Draft position</div>
+            <FinalBreakdown w={w} />
+            <p className="text-[12.5px] text-ink-3 leading-relaxed">
+              Nothing can be invoiced until the client signs the quote.
+            </p>
           </div>
-          <Provenance>
-            Both invoices are raised in Xero, and the client pays on the invoice Xero sends. Payments come back
-            from Xero on their own; record one by hand only when the money reached EP Team some other way.
-          </Provenance>
-        </div>
+        )}
+        <Provenance>
+          Both invoices are raised in Xero, and the client pays on the invoice Xero sends. Payments come back
+          from Xero on their own; record one by hand only when the money reached EP Team some other way.
+        </Provenance>
       </>
     );
   }

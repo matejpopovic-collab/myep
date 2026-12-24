@@ -45,13 +45,14 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
   const showDeposit = dep.due > 0 && (!compact || (!depSettled && (!closed || !!depDoc)));
   const showFinal = !compact || invoiceReached;
 
+  const stageNo = W.STEPS.findIndex((s) => s.id === 'invoice') + 1;
+
   const summary: string[] = [];
   if (compact && dep.due > 0 && depSettled) {
     const paidAt = depDoc?.paidAt || dep.receivedAt;
     summary.push(`Deposit ${money(dep.received || dep.due)} + VAT paid${paidAt ? ` ${fmtDate(paidAt)}` : ''}.`);
   }
   if (compact && !invoiceReached && !closed) {
-    const stageNo = W.STEPS.findIndex((s) => s.id === 'invoice') + 1;
     const balance = money(W.finalBalance(w), { pence: false });
     summary.push(
       `Final invoice: about ${balance} + VAT, ${
@@ -86,7 +87,7 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
     const st = W.billingStatus(d);
     const canRaise = !block && !denial;
     return (
-      <div className="flex-1 min-w-[260px] p-4 rounded-lg border border-surface-line">
+      <div className="flex-1 min-w-[260px] p-4 rounded-lg border border-surface-line flex flex-col">
         <div className="flex items-center justify-between gap-2 mb-2">
           <span className="text-[13px] font-bold text-ink">{title}</span>
           <Pill label={d ? st.label : 'Not raised'} tone={d ? st.tone : 'neutral'} hint={false} />
@@ -112,9 +113,12 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
             </div>
           </div>
         ) : (
-          <p className="text-[12.5px] text-ink-3 leading-relaxed">{idle}</p>
+          <>
+            {kind === 'deposit' ? <DepositBreakdown w={w} withContract={compact} /> : <FinalBreakdown w={w} />}
+            <p className="text-[12.5px] text-ink-3 leading-relaxed">{idle}</p>
+          </>
         )}
-        <div className="flex flex-wrap gap-2 mt-3">
+        <div className="flex flex-wrap gap-2 mt-auto pt-3">
           {!d?.xero && !d?.paidAt ? (
             <button
               type="button"
@@ -162,7 +166,7 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
               'deposit',
               compact ? `Deposit (${dep.pct}%)` : `1 · Deposit (${dep.pct}%)`,
               depDoc,
-              `${money(dep.due)} + VAT. Allocation opens once Xero reports it paid.`,
+              'Allocation opens once Xero reports it paid.',
             )
           : null}
         {showFinal
@@ -170,7 +174,11 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
               'invoice',
               dep.due > 0 ? (compact ? 'Final invoice' : '2 · Final invoice') : 'Invoice',
               W.billingDoc(w, 'invoice'),
-              'Written when the job reaches the Balance invoice stage: the contract and variations, less the deposit.',
+              closed
+                ? 'This job is closed.'
+                : `The position so far. Raised at stage ${stageNo}, once the job is done, and due ${
+                    clientById(w.clientId)?.termsDays ?? 30
+                  } days after that.`,
             )
           : null}
       </div>
@@ -184,8 +192,100 @@ export function XeroBillingCard({ w, onOpenInvoices }: { w: W.Wof; onOpenInvoice
           </button>
         </div>
       ) : null}
+      {compact ? null : <BothInvoices w={w} />}
       {raising ? <RaiseXeroDialog w={w} kind={raising} onClose={() => setRaising(null)} /> : null}
     </div>
+  );
+}
+
+/** One line of a breakdown. To the penny: these have to match an invoice. */
+function Line({ label, value, note, bold }: { label: string; value: number; note?: string; bold?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-6">
+      <span className={`text-[12.5px] ${bold ? 'text-ink font-semibold' : 'text-ink-2'}`}>
+        {label}
+        {note ? <span className="text-ink-3"> · {note}</span> : null}
+      </span>
+      <span className={`tabular-nums text-ink ${bold ? 'text-[15px] font-bold' : 'text-[13px]'}`}>{money(value)}</span>
+    </div>
+  );
+}
+
+const Rule = () => <div className="h-px bg-surface-line my-1" />;
+
+/**
+ * How the deposit is worked out, before it is raised.
+ *
+ * The deposit is a share of the signed quote and never of the variations.
+ * `withContract` adds the variations and says where they are billed, for the
+ * Overview, where the final invoice's own breakdown is not beside this one.
+ */
+function DepositBreakdown({ w, withContract }: { w: W.Wof; withContract: boolean }) {
+  const dep = W.deposit(w);
+  const vars = W.variationValue(w);
+  const vat = round2(dep.due * W.VAT_RATE);
+  return (
+    <div className="max-w-[460px] space-y-1.5 mb-3">
+      <Line label="Quote" value={W.quoteValue(w)} />
+      {withContract ? (
+        <>
+          <Line label="Variations" value={vars} note={vars ? 'billed on the final invoice' : undefined} />
+          <Line label="Contract value" value={W.contractValue(w)} />
+          <Rule />
+        </>
+      ) : null}
+      <Line label={`Deposit, ${dep.pct}% of the quote`} value={dep.due} />
+      <Line label={`VAT at ${W.VAT_RATE * 100}%`} value={vat} />
+      {withContract ? null : <Rule />}
+      <Line label="Deposit invoice total" value={round2(dep.due + vat)} bold />
+    </div>
+  );
+}
+
+/** What the final invoice comes to as the job stands, before it is written. */
+export function FinalBreakdown({ w }: { w: W.Wof }) {
+  const credit = W.depositCredit(w);
+  const balance = W.finalBalance(w);
+  const vat = round2(balance * W.VAT_RATE);
+  return (
+    <div className="max-w-[460px] space-y-1.5 mb-3">
+      <Line label="Quote" value={W.quoteValue(w)} />
+      <Line label="Variations" value={W.variationValue(w)} />
+      <Line label="Contract value" value={W.contractValue(w)} />
+      {credit.amount > 0 ? (
+        <Line
+          label="Less deposit"
+          note={{ received: 'received', invoiced: 'invoiced, not yet paid', expected: 'not yet invoiced', none: '' }[credit.state]}
+          value={-credit.amount}
+        />
+      ) : null}
+      <Line label="Balance before VAT" value={balance} />
+      <Line label={`VAT at ${W.VAT_RATE * 100}%`} value={vat} />
+      <Rule />
+      <Line label="Final invoice total" value={round2(balance + vat)} bold />
+    </div>
+  );
+}
+
+/**
+ * The two invoices added up, and tied back to the contract value.
+ *
+ * Neither invoice on its own can be compared with the cost or margin cards:
+ * each is part of the job and carries VAT. This is the figure that can.
+ */
+function BothInvoices({ w }: { w: W.Wof }) {
+  const deposit = W.depositCredit(w).amount;
+  if (deposit <= 0 || w.stage === 'cancelled' || w.stage === 'lost') return null;
+  const final = W.finalBalance(w);
+  const net = round2(deposit + final);
+  const vat = round2(round2(deposit * W.VAT_RATE) + round2(final * W.VAT_RATE));
+  // Work added after the final invoice went out is on neither document.
+  const whole = Math.abs(net - W.contractValue(w)) < 0.01;
+  return (
+    <p className="text-[12.5px] text-ink-2 leading-relaxed mt-3">
+      <strong className="text-ink">Both invoices: {money(round2(net + vat))}</strong> including {money(vat)} VAT.{' '}
+      {money(net)} before VAT{whole ? ', which is the contract value' : ''}.
+    </p>
   );
 }
 
